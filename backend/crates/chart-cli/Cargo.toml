@@ -1,0 +1,11 @@
+[package]
+name = "chart-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI runner for Phase 1 testing, chart catalog inspection, demos, and LTTB benchmark"
+
+[dependencies]
+chart-core.workspace = true
+chart-plugins.workspace = true
+serde_json.workspace = true

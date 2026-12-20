@@ -1,0 +1,129 @@
+# Configuração declarativa de rotas do Text2Chart (Fase 2)
+# IMPORTANTE: nunca coloque segredos (tokens, API keys, Service Accounts) neste arquivo.
+# Utilize sempre variáveis de ambiente referenciadas pelos campos *_env.
+
+server:
+  host: "127.0.0.1"
+  port: 8080
+  cache_max_entries: 1000
+  default_cache_ttl_seconds: 60
+
+embed:
+  jwt_secret_env: "T2C_EMBED_JWT_SECRET"
+  admin_api_key_env: "T2C_ADMIN_API_KEY"
+  # Em produção, defina `allow_dev_secret: false` e forneça as variáveis de ambiente acima.
+  allow_dev_secret: true
+  default_ttl_seconds: 600
+
+routes:
+  # 1. Rota pública para texto livre (POST text/plain ou JSON { text })
+  - id: "texto-livre"
+    path: "/charts/texto-livre"
+    method: "POST"
+    description: "Converte qualquer texto livre (DSL, CSV, Markdown ou frase PT/EN) em gráfico."
+    source:
+      type: "text"
+    transform:
+      max_points: 1500
+    chart:
+      default_type: "auto"
+      theme: "default"
+      format: "json"
+      cache_ttl_seconds: 0
+    auth:
+      mode: "public"
+      allowed_origins: ["*"]
+
+  # 2. Rota pública com dados de exemplo + cache em memória (moka)
+  - id: "vendas-trimestre"
+    path: "/charts/vendas-trimestre"
+    method: "GET"
+    description: "Exemplo de rota GET com cache e renderização instantânea."
+    source:
+      type: "text"
+      default_text: |
+        barras "Vendas por Trimestre"
+        Q1: R$ 120 mil
+        Q2: R$ 185 mil
+        Q3: R$ 152 mil
+        Q4: R$ 240 mil
+    transform:
+      max_points: 1500
+    chart:
+      default_type: "bar"
+      theme: "corporate"
+      format: "json"
+      cache_ttl_seconds: 60
+      allowed_types: ["bar", "bar-horizontal", "line", "pie", "donut", "pareto"]
+    auth:
+      mode: "public"
+      allowed_origins: ["*"]
+
+  # 3. Fluxo Sankey com tema dark
+  - id: "funil-sankey"
+    path: "/charts/funil-sankey"
+    method: "GET"
+    description: "Exemplo de funil de conversão em Sankey."
+    source:
+      type: "text"
+      default_text: |
+        sankey "Funil de Conversão"
+        Tráfego -> Site: 1000
+        Site -> Carrinho: 320
+        Site -> Saída: 680
+        Carrinho -> Compra: 140
+        Carrinho -> Abandono: 180
+    chart:
+      default_type: "sankey"
+      theme: "dark"
+      format: "svg"
+      cache_ttl_seconds: 120
+      allowed_types: ["sankey", "graph"]
+    auth:
+      mode: "public"
+      allowed_origins: ["*"]
+
+  # 4. Rota protegida por Embed JWT + locked_params (multi-tenant) para Iframe
+  - id: "kpi-sla"
+    path: "/charts/kpi-sla"
+    method: "GET"
+    description: "KPI protegido por JWT efêmero com isolamento multi-tenant via tenant_id travado."
+    source:
+      type: "text"
+      default_text: |
+        @title SLA Mensal ({{tenant_id}})
+        SLA Mensal: 94,5% (meta 98%)
+    chart:
+      default_type: "bullet"
+      theme: "corporate"
+      format: "svg"
+      cache_ttl_seconds: 30
+      allowed_types: ["bullet", "gauge", "progress-ring"]
+    auth:
+      mode: "embed-jwt"
+      allowed_origins:
+        - "http://localhost:5173"
+        - "https://portal.cliente.com"
+      required_locked_params:
+        - "tenant_id"
+
+  # 5. Template declarativo para conector GCP BigQuery (executado na Fase 4)
+  - id: "vendas-bigquery"
+    path: "/charts/vendas-bigquery"
+    method: "GET"
+    description: "Template declarativo plugável para GCP BigQuery (disponível na Fase 4)."
+    source:
+      type: "gcp-bigquery"
+      connection: "bq-prod"
+      query: "SELECT regiao, SUM(valor) AS total FROM `projeto.dataset.vendas` WHERE tenant_id = @tenant_id GROUP BY 1"
+    chart:
+      default_type: "bar-horizontal"
+      theme: "corporate"
+      format: "json"
+      cache_ttl_seconds: 300
+    auth:
+      mode: "embed-jwt"
+      allowed_origins:
+        - "https://portal.cliente.com"
+      required_locked_params:
+        - "tenant_id"

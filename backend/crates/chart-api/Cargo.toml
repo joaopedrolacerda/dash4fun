@@ -1,0 +1,24 @@
+[package]
+name = "chart-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Axum 0.8 HTTP server with configurable YAML routes, concurrent moka cache, JWT iframe embeds, and SVG/PNG endpoints"
+
+[dependencies]
+chart-core.workspace = true
+chart-plugins.workspace = true
+chart-auth.workspace = true
+chart-render.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+moka.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

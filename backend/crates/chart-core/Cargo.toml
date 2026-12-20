@@ -1,0 +1,13 @@
+[package]
+name = "chart-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic (no-AI) text-to-chart core engine with pluggable traits, 5 canonical data shapes, and LTTB downsampling"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true

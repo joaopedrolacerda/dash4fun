@@ -1,0 +1,22 @@
+# Rust build artifacts
+backend/target/
+backend/target-verify/
+**/*.rs.bk
+
+# Node / Vite / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs, OS & IDE
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,452 @@
+import { Plus, Trash2, X } from 'lucide-react';
+import type { ChartSpec, FlowData, MetricData, SeriesData } from '../api/types';
+
+export function slugifyJsonField(label: string): string {
+  const cleaned = label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'item';
+}
+
+interface QuickValueEditorProps {
+  spec: ChartSpec | null;
+  currentText: string;
+  jsonFieldMap?: Record<string, string>;
+  onChangeJsonFieldMap?: (next: Record<string, string>) => void;
+  onChangeText: (nextText: string) => void;
+  onSwitchToText: () => void;
+}
+
+function buildHeaderLines(spec: ChartSpec | null, fallbackKeyword?: string): string[] {
+  const lines: string[] = [];
+  const keyword = spec?.chart_type ?? fallbackKeyword;
+  if (spec?.title && keyword) {
+    lines.push(`${keyword} "${spec.title}"`);
+  } else if (spec?.title) {
+    lines.push(`@title ${spec.title}`);
+  } else if (keyword) {
+    lines.push(`@chart ${keyword}`);
+  }
+  return lines;
+}
+
+export function serializeSeries(spec: ChartSpec, data: SeriesData): string {
+  const lines = buildHeaderLines(spec);
+  if (data.unit) lines.push(`@unit ${data.unit}`);
+  if (data.series.length > 1) {
+    lines.push(`series: ${data.series.map((s) => s.name).join(', ')}`);
+  }
+  const sep = data.series.length > 1 ? ' | ' : ', ';
+  data.labels.forEach((lbl, rowIdx) => {
+    const vals = data.series.map((s) => {
+      const v = s.values[rowIdx];
+      return v === null || v === undefined ? '0' : String(v);
+    });
+    lines.push(`${lbl}: ${vals.join(sep)}`);
+  });
+  return lines.join('\n');
+}
+
+export function serializeFlow(spec: ChartSpec, data: FlowData): string {
+  const lines = buildHeaderLines(spec, 'sankey');
+  if (data.unit) lines.push(`@unit ${data.unit}`);
+  data.links.forEach((l) => {
+    lines.push(`${l.source} -> ${l.target}: ${l.value}`);
+  });
+  return lines.join('\n');
+}
+
+export function serializeMetric(spec: ChartSpec, data: MetricData): string {
+  const lines = buildHeaderLines(spec, 'bullet');
+  data.items.forEach((it) => {
+    const u = it.unit ?? '';
+    const target = it.target !== undefined ? ` (meta ${it.target}${u})` : '';
+    lines.push(`${it.label}: ${it.value}${u} / ${it.max}${u}${target}`);
+  });
+  return lines.join('\n');
+}
+
+export function QuickValueEditor({
+  spec,
+  jsonFieldMap,
+  onChangeJsonFieldMap,
+  onChangeText,
+  onSwitchToText,
+}: QuickValueEditorProps) {
+  const getJsonField = (key: string) => jsonFieldMap?.[key] ?? slugifyJsonField(key);
+
+  const setJsonField = (key: string, value: string) => {
+    if (!onChangeJsonFieldMap) return;
+    onChangeJsonFieldMap({ ...(jsonFieldMap ?? {}), [key]: value });
+  };
+
+  const migrateJsonField = (oldKey: string, newKey: string) => {
+    if (!onChangeJsonFieldMap || oldKey === newKey) return;
+    const next = { ...(jsonFieldMap ?? {}) };
+    if (oldKey in next) {
+      next[newKey] = next[oldKey];
+      delete next[oldKey];
+      onChangeJsonFieldMap(next);
+    }
+  };
+
+  if (!spec) {
+    return (
+      <div className="qve-empty">
+        <p>
+          Comece pelo <strong>Chat Guiado</strong>, no modo <strong>Texto</strong> ou crie uma tabela vazia abaixo.
+        </p>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={() => onChangeText('bar "Novo Gráfico"\nItem A: 40\nItem B: 65\nItem C: 30')}
+        >
+          <Plus size={13} /> Criar Tabela Plug &amp; Play
+        </button>
+      </div>
+    );
+  }
+
+  if (spec.data.shape === 'series') {
+    const data = spec.data;
+
+    const updateLabel = (rowIdx: number, val: string) => {
+      const oldLabel = data.labels[rowIdx];
+      const labels = [...data.labels];
+      labels[rowIdx] = val;
+      migrateJsonField(oldLabel, val);
+      onChangeText(serializeSeries(spec, { ...data, labels }));
+    };
+
+    const updateValue = (rowIdx: number, serIdx: number, raw: string) => {
+      const num = raw.trim() === '' ? 0 : Number(raw);
+      const series = data.series.map((s, si) => {
+        if (si !== serIdx) return s;
+        const values = [...s.values];
+        values[rowIdx] = Number.isFinite(num) ? num : 0;
+        return { ...s, values };
+      });
+      onChangeText(serializeSeries(spec, { ...data, series }));
+    };
+
+    const addRow = () => {
+      const labels = [...data.labels, `Item ${data.labels.length + 1}`];
+      const series = data.series.map((s) => ({ ...s, values: [...s.values, 10] }));
+      onChangeText(serializeSeries(spec, { ...data, labels, series }));
+    };
+
+    const removeRow = (rowIdx: number) => {
+      if (data.labels.length <= 1) return;
+      const labels = data.labels.filter((_, i) => i !== rowIdx);
+      const series = data.series.map((s) => ({
+        ...s,
+        values: s.values.filter((_, i) => i !== rowIdx),
+      }));
+      onChangeText(serializeSeries(spec, { ...data, labels, series }));
+    };
+
+    const addSeries = () => {
+      const series = [
+        ...data.series,
+        {
+          name: `Série ${data.series.length + 1}`,
+          values: data.labels.map(() => 0),
+        },
+      ];
+      onChangeText(serializeSeries(spec, { ...data, series }));
+    };
+
+    const updateSeriesName = (serIdx: number, name: string) => {
+      const series = data.series.map((s, si) => (si === serIdx ? { ...s, name } : s));
+      onChangeText(serializeSeries(spec, { ...data, series }));
+    };
+
+    const removeSeries = (serIdx: number) => {
+      if (data.series.length <= 1) return;
+      const series = data.series.filter((_, si) => si !== serIdx);
+      onChangeText(serializeSeries(spec, { ...data, series }));
+    };
+
+    return (
+      <div className="qve-wrap">
+        <div className="qve-header-row">
+          <input
+            className="qve-title-input"
+            value={spec.title ?? ''}
+            placeholder="Título do gráfico..."
+            onChange={(e) =>
+              onChangeText(serializeSeries({ ...spec, title: e.target.value || undefined }, data))
+            }
+          />
+          <input
+            className="qve-unit-input"
+            value={data.unit ?? ''}
+            placeholder="Unid."
+            title="Unidade (ex: R$, %, kg)"
+            onChange={(e) =>
+              onChangeText(
+                serializeSeries(spec, { ...data, unit: e.target.value.trim() || undefined }),
+              )
+            }
+          />
+        </div>
+
+        <div className="qve-table-wrap">
+          <table className="qve-table">
+            <thead>
+              <tr>
+                <th>Rótulo</th>
+                <th>Campo no JSON</th>
+                {data.series.map((s, si) => (
+                  <th key={si}>
+                    <div className="qve-th-wrap">
+                      <input
+                        className="qve-col-input"
+                        value={s.name}
+                        onChange={(e) => updateSeriesName(si, e.target.value)}
+                      />
+                      {data.series.length > 1 && (
+                        <button
+                          type="button"
+                          className="swatch-remove"
+                          onClick={() => removeSeries(si)}
+                          title={`Remover campo "${s.name}"`}
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </th>
+                ))}
+                <th className="qve-action-col" />
+              </tr>
+            </thead>
+            <tbody>
+              {data.labels.map((lbl, rowIdx) => (
+                <tr key={rowIdx}>
+                  <td>
+                    <input
+                      value={lbl}
+                      onChange={(e) => updateLabel(rowIdx, e.target.value)}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      className="qve-json-input"
+                      value={getJsonField(lbl)}
+                      placeholder="ex: canais.organico"
+                      onChange={(e) => setJsonField(lbl, e.target.value)}
+                      title="Chave/caminho correspondente no JSON de origem"
+                    />
+                  </td>
+                  {data.series.map((s, si) => (
+                    <td key={si}>
+                      <input
+                        type="number"
+                        step="any"
+                        value={s.values[rowIdx] ?? 0}
+                        onChange={(e) => updateValue(rowIdx, si, e.target.value)}
+                      />
+                    </td>
+                  ))}
+                  <td className="qve-action-col">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => removeRow(rowIdx)}
+                      disabled={data.labels.length <= 1}
+                      title="Remover linha"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="qve-actions">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={addRow}>
+            <Plus size={13} /> Adicionar linha
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={addSeries}>
+            <Plus size={13} /> Nova série
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (spec.data.shape === 'flow') {
+    const data = spec.data;
+    const updateLink = (
+      idx: number,
+      patch: Partial<{ source: string; target: string; value: number }>,
+    ) => {
+      const links = data.links.map((l, i) => (i === idx ? { ...l, ...patch } : l));
+      onChangeText(serializeFlow(spec, { ...data, links }));
+    };
+    const addLink = () => {
+      const links = [...data.links, { source: 'Origem', target: 'Destino', value: 50 }];
+      onChangeText(serializeFlow(spec, { ...data, links }));
+    };
+    const removeLink = (idx: number) => {
+      if (data.links.length <= 1) return;
+      onChangeText(
+        serializeFlow(spec, { ...data, links: data.links.filter((_, i) => i !== idx) }),
+      );
+    };
+
+    return (
+      <div className="qve-wrap">
+        <div className="qve-table-wrap">
+          <table className="qve-table">
+            <thead>
+              <tr>
+                <th>Origem</th>
+                <th>Destino</th>
+                <th>Campo no JSON</th>
+                <th>Valor</th>
+                <th className="qve-action-col" />
+              </tr>
+            </thead>
+            <tbody>
+              {data.links.map((l, idx) => {
+                const key = `${l.source}->${l.target}`;
+                return (
+                  <tr key={idx}>
+                    <td>
+                      <input
+                        value={l.source}
+                        onChange={(e) => updateLink(idx, { source: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        value={l.target}
+                        onChange={(e) => updateLink(idx, { target: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        className="qve-json-input"
+                        value={getJsonField(key)}
+                        onChange={(e) => setJsonField(key, e.target.value)}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        step="any"
+                        value={l.value}
+                        onChange={(e) => updateLink(idx, { value: Number(e.target.value) || 0 })}
+                      />
+                    </td>
+                    <td className="qve-action-col">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => removeLink(idx)}
+                        disabled={data.links.length <= 1}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="qve-actions">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={addLink}>
+            <Plus size={13} /> Adicionar fluxo
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (spec.data.shape === 'metric') {
+    const data = spec.data;
+    const item = data.items[0];
+    if (!item) return null;
+
+    const patchItem = (patch: Partial<typeof item>) => {
+      onChangeText(
+        serializeMetric(spec, { ...data, items: [{ ...item, ...patch }, ...data.items.slice(1)] }),
+      );
+    };
+
+    return (
+      <div className="qve-metric-grid">
+        <label className="field">
+          <span>Indicador</span>
+          <input value={item.label} onChange={(e) => patchItem({ label: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>Campo no JSON</span>
+          <input
+            className="qve-json-input"
+            value={getJsonField(item.label)}
+            onChange={(e) => setJsonField(item.label, e.target.value)}
+            placeholder="ex: kpi.sla_atual"
+          />
+        </label>
+        <label className="field">
+          <span>Valor Atual</span>
+          <input
+            type="number"
+            step="any"
+            value={item.value}
+            onChange={(e) => patchItem({ value: Number(e.target.value) || 0 })}
+          />
+        </label>
+        <label className="field">
+          <span>Máximo</span>
+          <input
+            type="number"
+            step="any"
+            value={item.max}
+            onChange={(e) => patchItem({ max: Number(e.target.value) || 100 })}
+          />
+        </label>
+        <label className="field">
+          <span>Meta (opcional)</span>
+          <input
+            type="number"
+            step="any"
+            value={item.target ?? ''}
+            onChange={(e) =>
+              patchItem({ target: e.target.value === '' ? undefined : Number(e.target.value) })
+            }
+          />
+        </label>
+        <label className="field">
+          <span>Unidade</span>
+          <input
+            value={item.unit ?? ''}
+            placeholder="%, R$"
+            onChange={(e) => patchItem({ unit: e.target.value || undefined })}
+          />
+        </label>
+      </div>
+    );
+  }
+
+  return (
+    <div className="qve-empty">
+      <p>
+        Edição visual em grade está disponível para <strong>Series</strong>, <strong>Flow</strong> e{' '}
+        <strong>Metric</strong>. Para <strong>{spec.data.shape}</strong>, edite diretamente no texto.
+      </p>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={onSwitchToText}>
+        Voltar para Texto
+      </button>
+    </div>
+  );
+}

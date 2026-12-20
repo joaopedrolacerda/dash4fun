@@ -1,0 +1,14 @@
+[package]
+name = "chart-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust server-side SVG and PNG chart renderer (resvg) for Text2Chart"
+
+[dependencies]
+chart-core.workspace = true
+serde_json.workspace = true
+resvg.workspace = true
+
+[dev-dependencies]
+chart-plugins.workspace = true

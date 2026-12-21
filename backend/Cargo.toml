@@ -32,6 +32,10 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 moka = { version = "0.12", features = ["future"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+mongodb = "3"
+futures-util = "0.3"
+dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 chart-core = { path = "crates/chart-core" }
 chart-plugins = { path = "crates/chart-plugins" }
 chart-auth = { path = "crates/chart-auth" }

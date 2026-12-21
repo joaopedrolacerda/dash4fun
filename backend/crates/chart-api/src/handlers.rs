@@ -20,6 +20,8 @@ use serde_json::json;
 
 use crate::config::{RouteConfig, SourceConfig};
 use crate::embed_html::render_embed_page;
+use crate::http_source::{self, HttpRequestParams};
+use crate::mongo::{self, MongoQueryMode, MongoQueryParams};
 use crate::state::{AppState, CachedResponse};
 
 #[derive(Debug, Default, Deserialize)]
@@ -135,6 +137,297 @@ pub async fn list_routes(State(state): State<Arc<AppState>>) -> impl IntoRespons
         "count": routes.len(),
         "routes": routes
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MongoCollectionsRequest {
+    #[serde(default)]
+    pub uri_env: Option<String>,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub database: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MongoQueryRequest {
+    #[serde(default)]
+    pub uri_env: Option<String>,
+    #[serde(default)]
+    pub uri: Option<String>,
+    pub database: String,
+    pub collection: String,
+    #[serde(default)]
+    pub mode: MongoQueryMode,
+    #[serde(default)]
+    pub filter: Option<serde_json::Value>,
+    #[serde(default)]
+    pub pipeline: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub sort: Option<serde_json::Value>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    pub label_field: String,
+    pub value_fields: Vec<String>,
+    #[serde(default)]
+    pub chart_type: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub style: Option<StyleOverride>,
+    #[serde(default)]
+    pub transforms: Vec<TransformStep>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HttpInspectRequest {
+    pub url: String,
+    #[serde(default = "default_get_method")]
+    pub method: String,
+    #[serde(default)]
+    pub body: Option<serde_json::Value>,
+    #[serde(default)]
+    pub items_path: Option<String>,
+    #[serde(default)]
+    pub auth_secret_ref: Option<String>,
+    #[serde(default)]
+    pub auth_header_name: Option<String>,
+    #[serde(default)]
+    pub auth_scheme: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HttpProxyQueryRequest {
+    pub url: String,
+    #[serde(default = "default_get_method")]
+    pub method: String,
+    #[serde(default)]
+    pub body: Option<serde_json::Value>,
+    #[serde(default)]
+    pub items_path: Option<String>,
+    pub label_field: String,
+    pub value_fields: Vec<String>,
+    #[serde(default)]
+    pub auth_secret_ref: Option<String>,
+    #[serde(default)]
+    pub auth_header_name: Option<String>,
+    #[serde(default)]
+    pub auth_scheme: Option<String>,
+    #[serde(default)]
+    pub chart_type: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub style: Option<StyleOverride>,
+    #[serde(default)]
+    pub transforms: Vec<TransformStep>,
+}
+
+fn default_get_method() -> String {
+    "GET".to_string()
+}
+
+pub async fn secrets_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.secrets.status())
+}
+
+pub async fn http_source_inspect(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<HttpInspectRequest>,
+) -> Response {
+    let allow_private = http_source::allow_private_hosts(state.config.embed.allow_dev_secret);
+    let params = HttpRequestParams {
+        url: req.url,
+        method: req.method,
+        body: req.body,
+        auth_secret_ref: req.auth_secret_ref,
+        auth_header_name: req.auth_header_name,
+        auth_scheme: req.auth_scheme,
+    };
+    let payload = match http_source::fetch_http_json(
+        &state.http_client,
+        &state.secrets,
+        allow_private,
+        &params,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return core_error_response(e),
+    };
+    match http_source::inspect_http_json(&payload, req.items_path.as_deref()) {
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
+pub async fn http_source_query(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<HttpProxyQueryRequest>,
+) -> Response {
+    let allow_private = http_source::allow_private_hosts(state.config.embed.allow_dev_secret);
+    let params = HttpRequestParams {
+        url: req.url,
+        method: req.method,
+        body: req.body,
+        auth_secret_ref: req.auth_secret_ref,
+        auth_header_name: req.auth_header_name,
+        auth_scheme: req.auth_scheme,
+    };
+    let payload = match http_source::fetch_http_json(
+        &state.http_client,
+        &state.secrets,
+        allow_private,
+        &params,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return core_error_response(e),
+    };
+    let dsl = match http_source::http_json_to_dsl(
+        &payload,
+        req.items_path.as_deref(),
+        &req.label_field,
+        &req.value_fields,
+        req.title.as_deref(),
+    ) {
+        Ok(text) => text,
+        Err(e) => return core_error_response(e),
+    };
+
+    let opts = GenerateOptions {
+        chart_type: req.chart_type,
+        theme: req.theme,
+        title: req.title,
+        unit: req.unit,
+        max_points: None,
+        top_n: None,
+        sort_order: None,
+        style: req.style,
+        transforms: req.transforms,
+    };
+    match state.engine.generate_from_text(&dsl, &opts) {
+        Ok(spec) => (StatusCode::OK, Json(spec)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
+pub async fn mongo_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(json!({
+        "env_vars": mongo::list_configured_mongo_env_vars(),
+        "allow_direct_uri": mongo::allow_direct_uri(state.config.embed.allow_dev_secret),
+    }))
+}
+
+pub async fn mongo_collections(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<MongoCollectionsRequest>,
+) -> Response {
+    let allow_direct = mongo::allow_direct_uri(state.config.embed.allow_dev_secret);
+    match mongo::list_databases_and_collections(
+        &state.mongo_clients,
+        &state.secrets,
+        req.uri_env.as_deref(),
+        req.uri.as_deref(),
+        allow_direct,
+        req.database.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
+pub async fn mongo_inspect(
+    State(state): State<Arc<AppState>>,
+    Json(mut params): Json<MongoQueryParams>,
+) -> Response {
+    let allow_direct = mongo::allow_direct_uri(state.config.embed.allow_dev_secret);
+    if params.limit.is_none() {
+        params.limit = Some(20);
+    }
+    let docs = match mongo::execute_mongo_docs(
+        &state.mongo_clients,
+        &state.secrets,
+        allow_direct,
+        &params,
+    )
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => return core_error_response(e),
+    };
+    match mongo::inspect_mongo_docs(&docs) {
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
+pub async fn mongo_query(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<MongoQueryRequest>,
+) -> Response {
+    let allow_direct = mongo::allow_direct_uri(state.config.embed.allow_dev_secret);
+    let params = MongoQueryParams {
+        uri_env: req.uri_env,
+        uri: req.uri,
+        database: req.database,
+        collection: req.collection,
+        mode: req.mode,
+        filter: req.filter,
+        pipeline: req.pipeline,
+        sort: req.sort,
+        limit: req.limit,
+    };
+
+    let docs = match mongo::execute_mongo_docs(
+        &state.mongo_clients,
+        &state.secrets,
+        allow_direct,
+        &params,
+    )
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => return core_error_response(e),
+    };
+
+    let dsl = match mongo::docs_to_dsl(
+        &docs,
+        &req.label_field,
+        &req.value_fields,
+        req.title.as_deref(),
+    ) {
+        Ok(text) => text,
+        Err(e) => return core_error_response(e),
+    };
+
+    let opts = GenerateOptions {
+        chart_type: req.chart_type,
+        theme: req.theme,
+        title: req.title,
+        unit: req.unit,
+        max_points: None,
+        top_n: None,
+        sort_order: None,
+        style: req.style,
+        transforms: req.transforms,
+    };
+
+    match state.engine.generate_from_text(&dsl, &opts) {
+        Ok(spec) => (StatusCode::OK, Json(spec)).into_response(),
+        Err(e) => core_error_response(e),
+    }
 }
 
 pub async fn parse_text(
@@ -377,7 +670,7 @@ pub async fn execute_route(
         .cloned()
         .or_else(|| Some(route.chart.theme.clone()));
 
-    // 4. Determina texto de entrada ou avisa conector da Fase 4
+    // 4. Determina texto de entrada (texto livre ou MongoDB nativo) ou avisa conector da Fase 4
     let raw_text = match &route.source {
         SourceConfig::Text { default_text } => {
             if !body.is_empty() {
@@ -394,6 +687,108 @@ pub async fn execute_route(
                     StatusCode::BAD_REQUEST,
                     "Informe o texto no corpo da requisição ou em ?text=...",
                 );
+            }
+        }
+        SourceConfig::Http {
+            url,
+            method,
+            body,
+            items_path,
+            label_field,
+            value_fields,
+            auth_secret_ref,
+            auth_header_name,
+            auth_scheme,
+        } => {
+            let allow_private = http_source::allow_private_hosts(state.config.embed.allow_dev_secret);
+            let params = HttpRequestParams {
+                url: url.clone(),
+                method: method.clone(),
+                body: body.clone(),
+                auth_secret_ref: auth_secret_ref.clone(),
+                auth_header_name: auth_header_name.clone(),
+                auth_scheme: auth_scheme.clone(),
+            };
+            let payload = match http_source::fetch_http_json(
+                &state.http_client,
+                &state.secrets,
+                allow_private,
+                &params,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let mut resp = core_error_response(e);
+                    attach_embed_headers(resp.headers_mut(), &csp);
+                    return resp;
+                }
+            };
+            match http_source::http_json_to_dsl(
+                &payload,
+                items_path.as_deref(),
+                label_field,
+                value_fields,
+                effective_params.get("title").map(String::as_str),
+            ) {
+                Ok(text) => text,
+                Err(e) => {
+                    let mut resp = core_error_response(e);
+                    attach_embed_headers(resp.headers_mut(), &csp);
+                    return resp;
+                }
+            }
+        }
+        SourceConfig::Mongodb {
+            uri_env,
+            database,
+            collection,
+            mode,
+            filter,
+            pipeline,
+            sort,
+            limit,
+            label_field,
+            value_fields,
+        } => {
+            let params = MongoQueryParams {
+                uri_env: Some(uri_env.clone()),
+                uri: None,
+                database: database.clone(),
+                collection: collection.clone(),
+                mode: *mode,
+                filter: filter.clone(),
+                pipeline: pipeline.clone(),
+                sort: sort.clone(),
+                limit: *limit,
+            };
+            let docs = match mongo::execute_mongo_docs(
+                &state.mongo_clients,
+                &state.secrets,
+                false,
+                &params,
+            )
+            .await
+            {
+                Ok(d) => d,
+                Err(e) => {
+                    let mut resp = core_error_response(e);
+                    attach_embed_headers(resp.headers_mut(), &csp);
+                    return resp;
+                }
+            };
+            match mongo::docs_to_dsl(
+                &docs,
+                label_field,
+                value_fields,
+                effective_params.get("title").map(String::as_str),
+            ) {
+                Ok(text) => text,
+                Err(e) => {
+                    let mut resp = core_error_response(e);
+                    attach_embed_headers(resp.headers_mut(), &csp);
+                    return resp;
+                }
             }
         }
         other => {

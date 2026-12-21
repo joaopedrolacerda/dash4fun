@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Plus,
   Route,
+  Sparkles,
 } from 'lucide-react';
 import {
   downloadRenderedChart,
@@ -35,14 +36,25 @@ import {
 } from '../components/CustomRoutesStore';
 import {
   DashBuilderView,
-  loadDashboardWidgets,
-  saveDashboardWidgets,
   type DashboardWidget,
 } from '../components/DashBuilderView';
+import { DashboardsListView } from '../components/DashboardsListView';
+import {
+  createDashboardFromTemplate,
+  duplicateDashboard,
+  loadActiveDashboardId,
+  loadDashboards,
+  saveActiveDashboardId,
+  saveDashboards,
+  type DashboardRecord,
+} from '../components/DashboardsStore';
 import { DiagnosticsPanel } from '../components/DiagnosticsPanel';
 import { EChartView } from '../components/EChartView';
 import { EmbedModal } from '../components/EmbedModal';
-import { GuidedChatWizard } from '../components/GuidedChatWizard';
+import {
+  GlobalAssistantChatbot,
+  type ChatbotMode,
+} from '../components/GlobalAssistantChatbot';
 import { JsonPreviewPanel } from '../components/JsonPreviewPanel';
 import { KpiSummaryBar } from '../components/KpiSummaryBar';
 import { QuickValueEditor } from '../components/QuickValueEditor';
@@ -51,9 +63,9 @@ import { SAMPLE_TEMPLATES } from '../components/SampleTemplates';
 import { hasCustomStyle, StyleEditorPanel } from '../components/StyleEditorPanel';
 import { TransformPanel } from '../components/TransformPanel';
 
-type StudioTab = 'studio' | 'dash' | 'routes' | 'catalog';
+type StudioTab = 'dash' | 'studio' | 'routes' | 'catalog';
 type StudioStep = 'data' | 'transform' | 'visual';
-type DataSubMode = 'chat' | 'text' | 'table';
+type DataSubMode = 'text' | 'table';
 type InspectorTab = 'diagnostics' | 'json';
 
 const QUICK_COMMANDS = [
@@ -74,16 +86,30 @@ const DEFAULT_THEMES: ThemeSummary[] = [
 ];
 
 export function StudioPage() {
-  const [tab, setTab] = useState<StudioTab>('studio');
+  // Home tab is now Dashboards (listing view first)
+  const [tab, setTab] = useState<StudioTab>('dash');
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [charts, setCharts] = useState<ChartMetadata[]>([]);
   const [themes, setThemes] = useState<ThemeSummary[]>(DEFAULT_THEMES);
   const [routes, setRoutes] = useState<RouteSummary[]>([]);
   const [customRoutes, setCustomRoutes] = useState<CustomRouteRecord[]>(() => loadCustomRoutes());
 
+  // Multi-dashboard state
+  const [dashboards, setDashboards] = useState<DashboardRecord[]>(() => loadDashboards());
+  const [activeDashboardId, setActiveDashboardId] = useState<string | null>(null);
+  const [lastDashboardId, setLastDashboardId] = useState<string | null>(() => loadActiveDashboardId());
+
+  // Global deterministic chatbot state
+  const [chatbotOpen, setChatbotOpen] = useState(false);
+  const [chatbotRequestedMode, setChatbotRequestedMode] = useState<ChatbotMode | null>(null);
+
+  // Toast when plugging from Studio -> Dashboard
+  const [toast, setToast] = useState<{ message: string; dashboardId: string } | null>(null);
+
+  // Studio ("Criar Gráfico") state
   const [text, setText] = useState(SAMPLE_TEMPLATES[0].text);
   const [step, setStep] = useState<StudioStep>('data');
-  const [dataMode, setDataMode] = useState<DataSubMode>('chat');
+  const [dataMode, setDataMode] = useState<DataSubMode>('text');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('diagnostics');
   const [previewSourceLabel, setPreviewSourceLabel] = useState<string>('Preview local');
   const [studioJsonFields, setStudioJsonFields] = useState<Record<string, string>>({});
@@ -95,9 +121,6 @@ export function StudioPage() {
   const [maxPoints, setMaxPoints] = useState<number>(2000);
   const [topN, setTopN] = useState<string>('');
 
-  const [widgets, setWidgets] = useState<DashboardWidget[]>(() => loadDashboardWidgets());
-  const [pluggedNotice, setPluggedNotice] = useState(false);
-
   const [spec, setSpec] = useState<ChartSpec | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,6 +130,74 @@ export function StudioPage() {
   const [embedRouteId, setEmbedRouteId] = useState<string | undefined>(undefined);
 
   const allSelectableRoutes = mergeRoutes(routes, customRoutes);
+  const activeDashboard = activeDashboardId
+    ? dashboards.find((d) => d.id === activeDashboardId) ?? null
+    : null;
+
+  const persistDashboards = (next: DashboardRecord[]) => {
+    setDashboards(next);
+    saveDashboards(next);
+  };
+
+  const openDashboard = (id: string) => {
+    setActiveDashboardId(id);
+    setLastDashboardId(id);
+    saveActiveDashboardId(id);
+    setTab('dash');
+  };
+
+  const handleOpenChatbot = (mode?: ChatbotMode) => {
+    if (mode) setChatbotRequestedMode(mode);
+    setChatbotOpen(true);
+  };
+
+  const handleCreateFromTemplate = (templateId: string, name?: string) => {
+    const created = createDashboardFromTemplate(templateId, name);
+    persistDashboards([created, ...dashboards]);
+    openDashboard(created.id);
+  };
+
+  const handleCreateCustomDashboard = (dash: DashboardRecord) => {
+    persistDashboards([dash, ...dashboards]);
+    openDashboard(dash.id);
+  };
+
+  const handleUpdateDashboard = (updated: DashboardRecord) => {
+    persistDashboards(dashboards.map((d) => (d.id === updated.id ? updated : d)));
+  };
+
+  const handleDuplicateDashboard = (id: string) => {
+    const src = dashboards.find((d) => d.id === id);
+    if (!src) return;
+    const copy = duplicateDashboard(src);
+    const idx = dashboards.findIndex((d) => d.id === id);
+    const next = [...dashboards];
+    next.splice(idx + 1, 0, copy);
+    persistDashboards(next);
+    if (activeDashboardId === id) {
+      openDashboard(copy.id);
+    }
+  };
+
+  const handleRenameDashboard = (id: string, name: string) => {
+    const now = new Date().toISOString();
+    persistDashboards(
+      dashboards.map((d) => (d.id === id ? { ...d, name, updatedAt: now } : d)),
+    );
+  };
+
+  const handleDeleteDashboard = (id: string) => {
+    const next = dashboards.filter((d) => d.id !== id);
+    persistDashboards(next);
+    if (activeDashboardId === id) {
+      setActiveDashboardId(null);
+    }
+    if (lastDashboardId === id) {
+      const fallback = next[0]?.id ?? null;
+      setLastDashboardId(fallback);
+      saveActiveDashboardId(fallback);
+    }
+  };
 
   const handleSaveCustomRoute = (record: CustomRouteRecord) => {
     const next = [record, ...customRoutes.filter((r) => r.id !== record.id)];
@@ -120,16 +211,59 @@ export function StudioPage() {
     saveCustomRoutes(next);
   };
 
-  const updateWidgets = (next: DashboardWidget[]) => {
-    setWidgets(next);
-    saveDashboardWidgets(next);
+  const insertWidgetIntoTargetDashboard = (
+    widget: DashboardWidget,
+    options?: { navigate?: boolean },
+  ) => {
+    const targetId =
+      activeDashboardId ??
+      (lastDashboardId && dashboards.some((d) => d.id === lastDashboardId)
+        ? lastDashboardId
+        : dashboards[0]?.id ?? null);
+
+    if (!targetId) {
+      const created = createDashboardFromTemplate('blank', 'Meu Dashboard');
+      created.widgets = [widget];
+      persistDashboards([created]);
+      if (options?.navigate) {
+        openDashboard(created.id);
+      } else {
+        setLastDashboardId(created.id);
+        saveActiveDashboardId(created.id);
+        setToast({ message: `Adicionado em "${created.name}"`, dashboardId: created.id });
+      }
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const targetDash = dashboards.find((d) => d.id === targetId);
+    const next = dashboards.map((d) =>
+      d.id === targetId
+        ? { ...d, updatedAt: now, widgets: [widget, ...d.widgets] }
+        : d,
+    );
+    persistDashboards(next);
+    if (options?.navigate) {
+      openDashboard(targetId);
+    } else {
+      setToast({
+        message: `Plugado em "${targetDash?.name ?? 'Dashboard'}"`,
+        dashboardId: targetId,
+      });
+    }
   };
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const handlePlugCurrentToDash = (customText?: string, customChart?: string) => {
     const targetText = customText ?? text;
     if (!targetText.trim()) return;
     const newWidget: DashboardWidget = {
-      id: `w-${Date.now()}`,
+      id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       text: targetText,
       chartOverride: customChart ?? overrideChart ?? undefined,
       style: hasCustomStyle(styleOverride) ? styleOverride : undefined,
@@ -137,9 +271,7 @@ export function StudioPage() {
       transforms: transforms.length > 0 ? transforms : undefined,
       span: 1,
     };
-    updateWidgets([newWidget, ...widgets]);
-    setPluggedNotice(true);
-    window.setTimeout(() => setPluggedNotice(false), 1800);
+    insertWidgetIntoTargetDashboard(newWidget, { navigate: false });
   };
 
   useEffect(() => {
@@ -277,17 +409,17 @@ export function StudioPage() {
         <nav className="nav-tabs">
           <button
             type="button"
+            className={`nav-tab ${tab === 'dash' ? 'nav-tab-active' : ''}`}
+            onClick={() => setTab('dash')}
+          >
+            <LayoutDashboard size={15} /> Dashboards ({dashboards.length})
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${tab === 'studio' ? 'nav-tab-active' : ''}`}
             onClick={() => setTab('studio')}
           >
             <BarChart3 size={15} /> Criar Gráfico
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${tab === 'dash' ? 'nav-tab-active' : ''}`}
-            onClick={() => setTab('dash')}
-          >
-            <LayoutDashboard size={15} /> Dashboard ({widgets.length})
           </button>
           <button
             type="button"
@@ -343,7 +475,49 @@ export function StudioPage() {
         </div>
       </header>
 
+      {toast && (
+        <div className="app-toast" role="status">
+          <span>
+            <Check size={14} /> {toast.message}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              openDashboard(toast.dashboardId);
+              setToast(null);
+            }}
+          >
+            Ver no Dashboard →
+          </button>
+        </div>
+      )}
+
       <main className="main-content">
+        {tab === 'dash' &&
+          (activeDashboard ? (
+            <DashBuilderView
+              dashboard={activeDashboard}
+              routes={allSelectableRoutes}
+              theme={theme}
+              onChangeDashboard={handleUpdateDashboard}
+              onBackToList={() => setActiveDashboardId(null)}
+              onDuplicateDashboard={() => handleDuplicateDashboard(activeDashboard.id)}
+              onGoToRoutes={() => setTab('routes')}
+              onOpenChatbot={handleOpenChatbot}
+            />
+          ) : (
+            <DashboardsListView
+              dashboards={dashboards}
+              onOpenDashboard={openDashboard}
+              onCreateFromTemplate={handleCreateFromTemplate}
+              onDuplicateDashboard={handleDuplicateDashboard}
+              onRenameDashboard={handleRenameDashboard}
+              onDeleteDashboard={handleDeleteDashboard}
+              onOpenChatbotCreateDash={() => handleOpenChatbot('create-dash')}
+            />
+          ))}
+
         {tab === 'studio' && (
           <div className="studio-grid">
             <section className="panel editor-panel">
@@ -383,15 +557,7 @@ export function StudioPage() {
               {step === 'data' && (
                 <>
                   <div className="submode-bar">
-                    <span className="muted">Modo de entrada:</span>
                     <div className="segmented">
-                      <button
-                        type="button"
-                        className={`seg-btn ${dataMode === 'chat' ? 'seg-btn-active' : ''}`}
-                        onClick={() => setDataMode('chat')}
-                      >
-                        Assistente
-                      </button>
                       <button
                         type="button"
                         className={`seg-btn ${dataMode === 'text' ? 'seg-btn-active' : ''}`}
@@ -407,22 +573,16 @@ export function StudioPage() {
                         Tabela
                       </button>
                     </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => handleOpenChatbot('create-chart')}
+                    >
+                      <Sparkles size={13} /> Abrir Assistente
+                    </button>
                   </div>
 
-                  {dataMode === 'chat' ? (
-                    <GuidedChatWizard
-                      onComplete={(generatedText, chosenChart) => {
-                        setText(generatedText);
-                        setOverrideChart(chosenChart);
-                        setTitleOverride('');
-                      }}
-                      onPlugToDash={(generatedText, chosenChart) => {
-                        handlePlugCurrentToDash(generatedText, chosenChart);
-                      }}
-                      onOpenColors={() => setStep('visual')}
-                      onOpenValues={() => setDataMode('table')}
-                    />
-                  ) : dataMode === 'text' ? (
+                  {dataMode === 'text' ? (
                     <>
                       <div className="quick-cmd-bar">
                         {QUICK_COMMANDS.map((cmd) => (
@@ -482,6 +642,7 @@ export function StudioPage() {
                     <QuickValueEditor
                       spec={spec}
                       currentText={text}
+                      defaultShowJsonFields={false}
                       jsonFieldMap={studioJsonFields}
                       onChangeJsonFieldMap={setStudioJsonFields}
                       onChangeText={setText}
@@ -580,8 +741,7 @@ export function StudioPage() {
                       onClick={() => handlePlugCurrentToDash()}
                       disabled={!spec}
                     >
-                      {pluggedNotice ? <Check size={13} /> : <Plus size={13} />}
-                      {pluggedNotice ? 'Plugado!' : 'Plugar no Dash'}
+                      <Plus size={13} /> Plugar no Dash
                     </button>
                     <button
                       type="button"
@@ -680,16 +840,6 @@ export function StudioPage() {
           </div>
         )}
 
-        {tab === 'dash' && (
-          <DashBuilderView
-            widgets={widgets}
-            routes={allSelectableRoutes}
-            theme={theme}
-            onChangeWidgets={updateWidgets}
-            onGoToRoutes={() => setTab('routes')}
-          />
-        )}
-
         {tab === 'routes' && (
           <RoutesPanel
             routes={routes}
@@ -721,6 +871,33 @@ export function StudioPage() {
           onClose={() => setEmbedOpen(false)}
         />
       )}
+
+      <GlobalAssistantChatbot
+        open={chatbotOpen}
+        requestedMode={chatbotRequestedMode}
+        onOpenChange={setChatbotOpen}
+        onConsumeMode={() => setChatbotRequestedMode(null)}
+        dashboards={dashboards}
+        activeDashboardId={activeDashboardId}
+        routes={allSelectableRoutes}
+        currentTab={tab}
+        onCreateDashboard={handleCreateCustomDashboard}
+        onAddWidgetToDashboard={(widget) =>
+          insertWidgetIntoTargetDashboard(widget, { navigate: true })
+        }
+        onOpenInStudio={(generatedText, chartType) => {
+          setText(generatedText);
+          setOverrideChart(chartType);
+          setTitleOverride('');
+          setTab('studio');
+          setChatbotOpen(false);
+        }}
+        onNavigate={(nextTab) => setTab(nextTab)}
+        onOpenEmbed={() => {
+          setEmbedRouteId(undefined);
+          setEmbedOpen(true);
+        }}
+      />
     </div>
   );
 }

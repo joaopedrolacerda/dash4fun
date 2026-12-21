@@ -1,14 +1,39 @@
 export type GcpService = 'gcp-bigquery' | 'gcp-firestore' | 'gcp-cloud-sql' | 'gcp-gcs';
 
+export type HttpMethod = 'GET' | 'POST';
+
+export const POLL_INTERVAL_OPTIONS = [
+  { label: 'Manual', value: 0 },
+  { label: '10s', value: 10 },
+  { label: '30s', value: 30 },
+  { label: '1 min', value: 60 },
+  { label: '5 min', value: 300 },
+  { label: '15 min', value: 900 },
+] as const;
+
+export function formatPollInterval(sec?: number): string {
+  if (!sec || sec <= 0) return 'Manual';
+  if (sec < 60) return `${sec}s`;
+  if (sec % 60 === 0) return `${sec / 60}m`;
+  return `${sec}s`;
+}
+
 export type WidgetSource =
   | { kind: 'text' }
   | { kind: 'route'; routeId: string; token?: string }
   | {
       kind: 'http';
       url: string;
+      method?: HttpMethod;
+      bodyJson?: string;
       itemsPath?: string;
       labelField: string;
       valueFields: string;
+      executionMode?: 'proxy' | 'browser';
+      authSecretRef?: string;
+      authHeaderName?: string;
+      authScheme?: 'Bearer' | 'Basic' | 'Raw';
+      /** Campo legado apenas para retrocompatibilidade em navegador (não use chaves de prod aqui). */
       authHeader?: string;
     }
   | {
@@ -25,7 +50,29 @@ export type WidgetSource =
       tool: string;
       argsJson: string;
       mode: 'text-parser' | 'json-mapping';
+    }
+  | {
+      kind: 'mongodb';
+      uriEnv: string;
+      database: string;
+      collection: string;
+      mode: 'find' | 'aggregate';
+      filterJson?: string;
+      pipelineJson?: string;
+      sortJson?: string;
+      limit?: number;
+      labelField: string;
+      valueFields: string;
     };
+
+export const SAMPLE_PUBLIC_HTTP_SOURCE: Extract<WidgetSource, { kind: 'http' }> = {
+  kind: 'http',
+  url: 'https://dummyjson.com/products?limit=6',
+  method: 'GET',
+  itemsPath: 'products',
+  labelField: 'title',
+  valueFields: 'price',
+};
 
 export function createDefaultSource(kind: WidgetSource['kind'], firstRouteId?: string): WidgetSource {
   switch (kind) {
@@ -35,9 +82,13 @@ export function createDefaultSource(kind: WidgetSource['kind'], firstRouteId?: s
       return {
         kind: 'http',
         url: '',
+        method: 'GET',
         itemsPath: '',
         labelField: 'name',
         valueFields: 'value',
+        executionMode: 'proxy',
+        authHeaderName: 'Authorization',
+        authScheme: 'Bearer',
       };
     case 'gcp':
       return {
@@ -55,6 +106,21 @@ export function createDefaultSource(kind: WidgetSource['kind'], firstRouteId?: s
         tool: 'get_monthly_summary',
         argsJson: '{"team": "vendas"}',
         mode: 'text-parser',
+      };
+    case 'mongodb':
+      return {
+        kind: 'mongodb',
+        uriEnv: 'MONGODB_URI',
+        database: '',
+        collection: '',
+        mode: 'find',
+        filterJson: '{}',
+        pipelineJson:
+          '[\n  { "$group": { "_id": "$categoria", "total": { "$sum": "$valor" } } },\n  { "$sort": { "total": -1 } }\n]',
+        sortJson: '',
+        limit: 50,
+        labelField: '_id',
+        valueFields: 'total',
       };
     default:
       return { kind: 'text' };
@@ -81,6 +147,8 @@ export function getSourceBadgeLabel(source?: WidgetSource): string {
       }
     case 'mcp':
       return `MCP: ${source.server || 'server'}`;
+    case 'mongodb':
+      return `MongoDB: ${source.collection || source.database || 'db'}`;
   }
 }
 
@@ -96,6 +164,172 @@ function getByPath(root: unknown, path?: string): unknown {
     }
   }
   return cur;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isObjectArray(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.length > 0 && isPlainObject(value[0]);
+}
+
+function findObjectArrayPath(payload: unknown): { path: string; items: Record<string, unknown>[] } | null {
+  if (isObjectArray(payload)) {
+    return { path: '', items: payload };
+  }
+  if (!isPlainObject(payload)) return null;
+
+  for (const [key, val] of Object.entries(payload)) {
+    if (isObjectArray(val)) {
+      return { path: key, items: val };
+    }
+  }
+
+  for (const [key, val] of Object.entries(payload)) {
+    if (!isPlainObject(val)) continue;
+    for (const [nestedKey, nestedVal] of Object.entries(val)) {
+      if (isObjectArray(nestedVal)) {
+        return { path: `${key}.${nestedKey}`, items: nestedVal };
+      }
+    }
+  }
+
+  return null;
+}
+
+export interface InspectedJsonFields {
+  arrayPath: string;
+  itemCount: number;
+  stringFields: string[];
+  numericFields: string[];
+  suggestedLabelField: string;
+  suggestedValueFields: string;
+}
+
+/**
+ * Inspeciona um payload JSON e detecta automaticamente o caminho do array de itens
+ * e os campos candidatos para rótulo (string) e valores (numéricos).
+ */
+export function inspectJsonPayloadFields(payload: unknown, itemsPath?: string): InspectedJsonFields {
+  const trimmedPath = itemsPath?.trim() ?? '';
+  let resolvedPath = trimmedPath;
+  let items: Record<string, unknown>[] | null = null;
+
+  if (trimmedPath) {
+    const target = getByPath(payload, trimmedPath);
+    if (isObjectArray(target)) {
+      items = target;
+    } else {
+      throw new Error(`Caminho "${trimmedPath}" não retornou um array não vazio de objetos.`);
+    }
+  } else {
+    const found = findObjectArrayPath(payload);
+    if (!found) {
+      throw new Error(
+        'Não foi encontrado um array de objetos na resposta JSON. Informe o caminho em "Caminho do array (itemsPath)".',
+      );
+    }
+    resolvedPath = found.path;
+    items = found.items;
+  }
+
+  const sample = items[0];
+  const stringFields: string[] = [];
+  const numericFields: string[] = [];
+
+  const classifyField = (key: string, value: unknown) => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      numericFields.push(key);
+    } else if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed !== '' && Number.isFinite(Number(trimmed))) {
+        numericFields.push(key);
+      } else if (trimmed !== '') {
+        stringFields.push(key);
+      }
+    }
+  };
+
+  for (const [key, value] of Object.entries(sample)) {
+    if (isPlainObject(value)) {
+      for (const [nestedKey, nestedVal] of Object.entries(value)) {
+        classifyField(`${key}.${nestedKey}`, nestedVal);
+      }
+    } else {
+      classifyField(key, value);
+    }
+  }
+
+  const fallbackKey = Object.keys(sample)[0] ?? 'name';
+  return {
+    arrayPath: resolvedPath,
+    itemCount: items.length,
+    stringFields,
+    numericFields,
+    suggestedLabelField: stringFields[0] ?? fallbackKey,
+    suggestedValueFields: numericFields[0] ?? 'value',
+  };
+}
+
+/**
+ * Executa requisição HTTP direta (GET/POST) com cache desabilitado para polling.
+ */
+export async function fetchHttpSourceJson(
+  src: Extract<WidgetSource, { kind: 'http' }>,
+): Promise<unknown> {
+  const url = src.url.trim();
+  if (!url) throw new Error('Informe a URL da API HTTP.');
+
+  const method: HttpMethod = src.method === 'POST' ? 'POST' : 'GET';
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (src.authHeader?.trim()) {
+    headers['Authorization'] = src.authHeader.trim();
+  }
+
+  const init: RequestInit = {
+    method,
+    headers,
+    cache: 'no-store',
+  };
+
+  if (method === 'POST' && src.bodyJson?.trim()) {
+    headers['Content-Type'] = 'application/json';
+    init.body = src.bodyJson.trim();
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new Error(
+        'Falha ao conectar na URL (verifique se a API permite CORS no navegador ou cadastre a rota no backend routes.yaml).',
+      );
+    }
+    throw err;
+  }
+
+  if (!res.ok) {
+    throw new Error(`API HTTP retornou status ${res.status}.`);
+  }
+
+  try {
+    return (await res.json()) as unknown;
+  } catch {
+    throw new Error('A resposta da API não é um JSON válido.');
+  }
+}
+
+/**
+ * Busca dados HTTP diretamente e converte em DSL determinística para o motor Rust.
+ */
+export async function fetchHttpSourceAsDsl(
+  src: Extract<WidgetSource, { kind: 'http' }>,
+  title?: string,
+): Promise<string> {
+  const payload = await fetchHttpSourceJson(src);
+  return mapJsonPayloadToDsl(payload, src.itemsPath, src.labelField, src.valueFields, title);
 }
 
 /**
@@ -137,10 +371,10 @@ export function mapJsonPayloadToDsl(
   const sep = fields.length > 1 ? ' | ' : ', ';
   target.forEach((rawItem, idx) => {
     const obj = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<string, unknown>;
-    const lblRaw = obj[labelField] ?? `Item ${idx + 1}`;
+    const lblRaw = getByPath(obj, labelField) ?? `Item ${idx + 1}`;
     const lbl = String(lblRaw).replace(/[:\n\r]/g, ' ').trim();
     const vals = fields.map((f) => {
-      const v = obj[f];
+      const v = getByPath(obj, f);
       const num = typeof v === 'number' ? v : Number(v);
       return Number.isFinite(num) ? String(num) : '0';
     });
@@ -163,22 +397,29 @@ export function buildRouteYamlSnippet(
   const chart = chartType || 'auto';
 
   switch (source.kind) {
-    case 'http':
+    case 'http': {
+      const valueList = source.valueFields
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => `"${s}"`)
+        .join(', ');
       return `- id: "${id}"
   path: "/charts/${id}"
   method: "GET"
   source:
     type: "http"
     url: "${source.url || 'https://api.exemplo.com/dados'}"
-    headers:
-      Authorization: "Bearer {{env.API_TOKEN}}"
-    mapping:
-      shape: "series"${source.itemsPath ? `\n      items_path: "${source.itemsPath}"` : ''}
-      label: "${source.labelField}"
-      value: "${source.valueFields}"
+    method: "${source.method || 'GET'}"
+    auth_secret_ref: "${source.authSecretRef || 'env://API_TOKEN'}"
+    auth_header_name: "${source.authHeaderName || 'Authorization'}"
+    auth_scheme: "${source.authScheme || 'Bearer'}"${source.itemsPath ? `\n    items_path: "${source.itemsPath}"` : ''}
+    label_field: "${source.labelField}"
+    value_fields: [${valueList || '"value"'}]
   chart:
     default_type: "${chart}"
     cache_ttl_seconds: 60`;
+    }
 
     case 'gcp':
       return `- id: "${id}"
@@ -214,6 +455,35 @@ export function buildRouteYamlSnippet(
   chart:
     default_type: "${chart}"
     cache_ttl_seconds: 60`;
+
+    case 'mongodb': {
+      const valueList = source.valueFields
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => `"${s}"`)
+        .join(', ');
+      const queryBlock =
+        source.mode === 'aggregate'
+          ? `pipeline: ${source.pipelineJson?.trim() || '[]'}`
+          : `filter: ${source.filterJson?.trim() || '{}'}${source.sortJson?.trim() ? `\n    sort: ${source.sortJson.trim()}` : ''}`;
+      return `- id: "${id}"
+  path: "/charts/${id}"
+  method: "GET"
+  source:
+    type: "mongodb"
+    uri_env: "${source.uriEnv || 'MONGODB_URI'}"
+    database: "${source.database || 'meu_banco'}"
+    collection: "${source.collection || 'minha_collection'}"
+    mode: "${source.mode}"
+    ${queryBlock}
+    limit: ${source.limit ?? 50}
+    label_field: "${source.labelField || '_id'}"
+    value_fields: [${valueList || '"total"'}]
+  chart:
+    default_type: "${chart}"
+    cache_ttl_seconds: 60`;
+    }
 
     case 'route':
       return `# Já configurado em routes.yaml com id: "${source.routeId}"`;

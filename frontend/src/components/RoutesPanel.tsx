@@ -215,7 +215,10 @@ export function RoutesPanel({
             {routes.map((route) => {
               const isProtected = route.auth_mode !== 'public';
               const isGet = route.method.toUpperCase() === 'GET';
-              const isFutureConnector = route.source_type !== 'text';
+              const isFutureConnector =
+                route.source_type !== 'text' &&
+                route.source_type !== 'mongodb' &&
+                route.source_type !== 'http';
               return (
                 <div key={route.id} className="route-card">
                   <div className="route-card-top">

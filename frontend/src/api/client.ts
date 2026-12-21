@@ -2,10 +2,20 @@ import type {
   ChartSpec,
   DashboardParseResponse,
   HealthResponse,
+  HttpProxyInspectRequest,
+  HttpProxyInspectResponse,
+  HttpProxyQueryRequest,
   MintTokenRequest,
   MintTokenResponse,
+  MongoCollectionsRequest,
+  MongoCollectionsResponse,
+  MongoInspectRequest,
+  MongoInspectResponse,
+  MongoQueryRequest,
+  MongoStatusResponse,
   ParseRequestPayload,
   RoutesListResponse,
+  SecretResolverStatusResponse,
   TypesCatalogResponse,
 } from './types';
 
@@ -124,4 +134,83 @@ export async function mintEmbedToken(
   });
   if (!res.ok) throw new Error(await parseErrorMessage(res));
   return (await res.json()) as MintTokenResponse;
+}
+
+export async function fetchMongoStatus(): Promise<MongoStatusResponse> {
+  const res = await fetch(`${API_BASE}/api/sources/mongodb/status`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as MongoStatusResponse;
+}
+
+export async function fetchMongoCollections(
+  req: MongoCollectionsRequest,
+): Promise<MongoCollectionsResponse> {
+  const res = await fetch(`${API_BASE}/api/sources/mongodb/collections`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as MongoCollectionsResponse;
+}
+
+export async function inspectMongoSource(
+  req: MongoInspectRequest,
+): Promise<MongoInspectResponse> {
+  const res = await fetch(`${API_BASE}/api/sources/mongodb/inspect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as MongoInspectResponse;
+}
+
+export async function queryMongoToChart(req: MongoQueryRequest): Promise<ChartSpec> {
+  const res = await fetch(`${API_BASE}/api/sources/mongodb/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as ChartSpec;
+}
+
+export async function fetchSecretsStatus(): Promise<SecretResolverStatusResponse> {
+  const res = await fetch(`${API_BASE}/api/secrets/status`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as SecretResolverStatusResponse;
+}
+
+export async function inspectHttpSourceProxy(
+  req: HttpProxyInspectRequest,
+): Promise<HttpProxyInspectResponse> {
+  const res = await fetch(`${API_BASE}/api/sources/http/inspect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as HttpProxyInspectResponse;
+}
+
+export async function queryHttpProxyToChart(
+  req: HttpProxyQueryRequest,
+): Promise<ChartSpec> {
+  const res = await fetch(`${API_BASE}/api/sources/http/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as ChartSpec;
 }

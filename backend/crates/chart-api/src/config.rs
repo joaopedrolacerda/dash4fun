@@ -129,6 +129,22 @@ pub enum SourceConfig {
     },
     Http {
         url: String,
+        #[serde(default = "default_method")]
+        method: String,
+        #[serde(default)]
+        body: Option<serde_json::Value>,
+        #[serde(default)]
+        items_path: Option<String>,
+        #[serde(default = "default_http_label")]
+        label_field: String,
+        #[serde(default = "default_http_values")]
+        value_fields: Vec<String>,
+        #[serde(default)]
+        auth_secret_ref: Option<String>,
+        #[serde(default)]
+        auth_header_name: Option<String>,
+        #[serde(default)]
+        auth_scheme: Option<String>,
     },
     GcpBigquery {
         connection: String,
@@ -146,6 +162,36 @@ pub enum SourceConfig {
         server: String,
         tool: String,
     },
+    Mongodb {
+        #[serde(default = "default_mongo_uri_env")]
+        uri_env: String,
+        database: String,
+        collection: String,
+        #[serde(default)]
+        mode: crate::mongo::MongoQueryMode,
+        #[serde(default)]
+        filter: Option<serde_json::Value>,
+        #[serde(default)]
+        pipeline: Option<Vec<serde_json::Value>>,
+        #[serde(default)]
+        sort: Option<serde_json::Value>,
+        #[serde(default)]
+        limit: Option<i64>,
+        label_field: String,
+        value_fields: Vec<String>,
+    },
+}
+
+fn default_mongo_uri_env() -> String {
+    "MONGODB_URI".to_string()
+}
+
+fn default_http_label() -> String {
+    "name".to_string()
+}
+
+fn default_http_values() -> Vec<String> {
+    vec!["value".to_string()]
 }
 
 impl SourceConfig {
@@ -157,6 +203,7 @@ impl SourceConfig {
             SourceConfig::GcpFirestore { .. } => "gcp-firestore",
             SourceConfig::GcpCloudSql { .. } => "gcp-cloud-sql",
             SourceConfig::Mcp { .. } => "mcp",
+            SourceConfig::Mongodb { .. } => "mongodb",
         }
     }
 }
@@ -244,4 +291,91 @@ impl Default for AuthRouteConfig {
 
 fn default_auth_mode() -> String {
     "public".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mongodb_route_from_yaml() {
+        let yaml = r#"
+routes:
+  - id: "vendas-mongo"
+    path: "/charts/vendas-mongo"
+    method: "GET"
+    source:
+      type: "mongodb"
+      uri_env: "MONGODB_URI"
+      database: "loja"
+      collection: "vendas"
+      mode: "aggregate"
+      pipeline:
+        - $group:
+            _id: "$categoria"
+            total:
+              $sum: "$valor"
+      label_field: "_id"
+      value_fields: ["total"]
+"#;
+        let cfg = AppConfig::from_yaml_str(yaml).unwrap();
+        assert_eq!(cfg.routes.len(), 1);
+        assert_eq!(cfg.routes[0].source.source_type(), "mongodb");
+        match &cfg.routes[0].source {
+            SourceConfig::Mongodb {
+                uri_env,
+                database,
+                collection,
+                mode,
+                label_field,
+                value_fields,
+                ..
+            } => {
+                assert_eq!(uri_env, "MONGODB_URI");
+                assert_eq!(database, "loja");
+                assert_eq!(collection, "vendas");
+                assert_eq!(*mode, crate::mongo::MongoQueryMode::Aggregate);
+                assert_eq!(label_field, "_id");
+                assert_eq!(value_fields, &vec!["total".to_string()]);
+            }
+            _ => panic!("Esperava SourceConfig::Mongodb"),
+        }
+    }
+
+    #[test]
+    fn parses_http_route_with_secret_ref_from_yaml() {
+        let yaml = r#"
+routes:
+  - id: "vendas-http"
+    path: "/charts/vendas-http"
+    method: "GET"
+    source:
+      type: "http"
+      url: "https://api.exemplo.com/vendas"
+      auth_secret_ref: "azure-kv://api-sales-token"
+      auth_header_name: "Authorization"
+      auth_scheme: "Bearer"
+      items_path: "data.items"
+      label_field: "mes"
+      value_fields: ["total", "meta"]
+"#;
+        let cfg = AppConfig::from_yaml_str(yaml).unwrap();
+        assert_eq!(cfg.routes[0].source.source_type(), "http");
+        match &cfg.routes[0].source {
+            SourceConfig::Http {
+                auth_secret_ref,
+                items_path,
+                value_fields,
+                ..
+            } => {
+                assert_eq!(
+                    auth_secret_ref.as_deref(),
+                    Some("azure-kv://api-sales-token")
+                );
+                assert_eq!(items_path.as_deref(), Some("data.items"));
+                assert_eq!(value_fields, &vec!["total".to_string(), "meta".to_string()]);
+            }
+            _ => panic!("Esperava SourceConfig::Http"),
+        }
+    }
 }

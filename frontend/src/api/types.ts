@@ -334,3 +334,114 @@ export interface MintTokenResponse {
   expires_in: number;
   exp: number;
 }
+
+export type MongoQueryMode = 'find' | 'aggregate';
+
+export interface MongoStatusResponse {
+  env_vars: string[];
+  allow_direct_uri: boolean;
+}
+
+export interface MongoCollectionsRequest {
+  uri_env?: string;
+  uri?: string;
+  database?: string;
+}
+
+export interface MongoCollectionsResponse {
+  databases: string[];
+  collections: string[];
+}
+
+export interface MongoInspectRequest {
+  uri_env?: string;
+  uri?: string;
+  database: string;
+  collection: string;
+  mode: MongoQueryMode;
+  filter?: Record<string, unknown>;
+  pipeline?: Record<string, unknown>[];
+  sort?: Record<string, unknown>;
+  limit?: number;
+}
+
+export interface MongoInspectResponse {
+  item_count: number;
+  string_fields: string[];
+  numeric_fields: string[];
+  suggested_label_field: string;
+  suggested_value_fields: string[];
+  sample: Record<string, unknown>[];
+}
+
+export interface MongoQueryRequest {
+  uri_env?: string;
+  uri?: string;
+  database: string;
+  collection: string;
+  mode: MongoQueryMode;
+  filter?: Record<string, unknown>;
+  pipeline?: Record<string, unknown>[];
+  sort?: Record<string, unknown>;
+  limit?: number;
+  label_field: string;
+  value_fields: string[];
+  chart_type?: string;
+  theme?: string;
+  title?: string;
+  unit?: string;
+  style?: StyleOverride;
+  transforms?: TransformStep[];
+}
+
+export interface SecretProviderInfo {
+  id: string;
+  configured: boolean;
+  hint: string;
+}
+
+export interface SecretResolverStatusResponse {
+  default_provider: string;
+  cache_ttl_seconds: number;
+  providers: SecretProviderInfo[];
+  available_refs: string[];
+}
+
+export type HttpAuthScheme = 'Bearer' | 'Basic' | 'Raw';
+
+export interface HttpProxyInspectRequest {
+  url: string;
+  method: string;
+  body?: Record<string, unknown>;
+  items_path?: string;
+  auth_secret_ref?: string;
+  auth_header_name?: string;
+  auth_scheme?: HttpAuthScheme;
+}
+
+export interface HttpProxyInspectResponse {
+  array_path: string;
+  item_count: number;
+  string_fields: string[];
+  numeric_fields: string[];
+  suggested_label_field: string;
+  suggested_value_fields: string[];
+}
+
+export interface HttpProxyQueryRequest {
+  url: string;
+  method: string;
+  body?: Record<string, unknown>;
+  items_path?: string;
+  label_field: string;
+  value_fields: string[];
+  auth_secret_ref?: string;
+  auth_header_name?: string;
+  auth_scheme?: HttpAuthScheme;
+  chart_type?: string;
+  theme?: string;
+  title?: string;
+  unit?: string;
+  style?: StyleOverride;
+  transforms?: TransformStep[];
+}

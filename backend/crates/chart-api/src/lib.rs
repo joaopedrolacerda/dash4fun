@@ -1,6 +1,9 @@
 pub mod config;
 pub mod embed_html;
 pub mod handlers;
+pub mod http_source;
+pub mod mongo;
+pub mod secrets;
 pub mod state;
 
 use std::sync::Arc;
@@ -25,6 +28,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/parse-dashboard", post(handlers::parse_dashboard))
         .route("/api/render", post(handlers::render_chart))
         .route("/api/embed/token", post(handlers::mint_embed_token))
+        .route("/api/secrets/status", get(handlers::secrets_status))
+        .route(
+            "/api/sources/http/inspect",
+            post(handlers::http_source_inspect),
+        )
+        .route("/api/sources/http/query", post(handlers::http_source_query))
+        .route("/api/sources/mongodb/status", get(handlers::mongo_status))
+        .route(
+            "/api/sources/mongodb/collections",
+            post(handlers::mongo_collections),
+        )
+        .route("/api/sources/mongodb/inspect", post(handlers::mongo_inspect))
+        .route("/api/sources/mongodb/query", post(handlers::mongo_query))
         .route("/embed/{route_id}", get(handlers::embed_iframe_page))
         .route(
             "/api/routes/{route_id}",

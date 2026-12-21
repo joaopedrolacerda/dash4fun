@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import type { ChartSpec, FlowData, MetricData, SeriesData } from '../api/types';
 
@@ -14,6 +15,7 @@ export function slugifyJsonField(label: string): string {
 interface QuickValueEditorProps {
   spec: ChartSpec | null;
   currentText: string;
+  defaultShowJsonFields?: boolean;
   jsonFieldMap?: Record<string, string>;
   onChangeJsonFieldMap?: (next: Record<string, string>) => void;
   onChangeText: (nextText: string) => void;
@@ -71,11 +73,13 @@ export function serializeMetric(spec: ChartSpec, data: MetricData): string {
 
 export function QuickValueEditor({
   spec,
+  defaultShowJsonFields = true,
   jsonFieldMap,
   onChangeJsonFieldMap,
   onChangeText,
   onSwitchToText,
 }: QuickValueEditorProps) {
+  const [showJsonFields, setShowJsonFields] = useState(defaultShowJsonFields);
   const getJsonField = (key: string) => jsonFieldMap?.[key] ?? slugifyJsonField(key);
 
   const setJsonField = (key: string, value: string) => {
@@ -97,7 +101,7 @@ export function QuickValueEditor({
     return (
       <div className="qve-empty">
         <p>
-          Comece pelo <strong>Chat Guiado</strong>, no modo <strong>Texto</strong> ou crie uma tabela vazia abaixo.
+          Use o <strong>Assistente</strong>, conecte uma <strong>API</strong>, cole um <strong>Texto</strong> ou crie uma tabela vazia abaixo.
         </p>
         <button
           type="button"
@@ -199,7 +203,7 @@ export function QuickValueEditor({
             <thead>
               <tr>
                 <th>Rótulo</th>
-                <th>Campo no JSON</th>
+                {showJsonFields && <th>Campo no JSON</th>}
                 {data.series.map((s, si) => (
                   <th key={si}>
                     <div className="qve-th-wrap">
@@ -233,15 +237,17 @@ export function QuickValueEditor({
                       onChange={(e) => updateLabel(rowIdx, e.target.value)}
                     />
                   </td>
-                  <td>
-                    <input
-                      className="qve-json-input"
-                      value={getJsonField(lbl)}
-                      placeholder="ex: canais.organico"
-                      onChange={(e) => setJsonField(lbl, e.target.value)}
-                      title="Chave/caminho correspondente no JSON de origem"
-                    />
-                  </td>
+                  {showJsonFields && (
+                    <td>
+                      <input
+                        className="qve-json-input"
+                        value={getJsonField(lbl)}
+                        placeholder="ex: canais.organico"
+                        onChange={(e) => setJsonField(lbl, e.target.value)}
+                        title="Chave/caminho correspondente no JSON de origem"
+                      />
+                    </td>
+                  )}
                   {data.series.map((s, si) => (
                     <td key={si}>
                       <input
@@ -276,6 +282,14 @@ export function QuickValueEditor({
           <button type="button" className="btn btn-ghost btn-sm" onClick={addSeries}>
             <Plus size={13} /> Nova série
           </button>
+          <label className="qve-json-toggle">
+            <input
+              type="checkbox"
+              checked={showJsonFields}
+              onChange={(e) => setShowJsonFields(e.target.checked)}
+            />
+            <span>Campo no JSON</span>
+          </label>
         </div>
       </div>
     );
@@ -309,7 +323,7 @@ export function QuickValueEditor({
               <tr>
                 <th>Origem</th>
                 <th>Destino</th>
-                <th>Campo no JSON</th>
+                {showJsonFields && <th>Campo no JSON</th>}
                 <th>Valor</th>
                 <th className="qve-action-col" />
               </tr>
@@ -331,13 +345,15 @@ export function QuickValueEditor({
                         onChange={(e) => updateLink(idx, { target: e.target.value })}
                       />
                     </td>
-                    <td>
-                      <input
-                        className="qve-json-input"
-                        value={getJsonField(key)}
-                        onChange={(e) => setJsonField(key, e.target.value)}
-                      />
-                    </td>
+                    {showJsonFields && (
+                      <td>
+                        <input
+                          className="qve-json-input"
+                          value={getJsonField(key)}
+                          onChange={(e) => setJsonField(key, e.target.value)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <input
                         type="number"
@@ -366,6 +382,14 @@ export function QuickValueEditor({
           <button type="button" className="btn btn-secondary btn-sm" onClick={addLink}>
             <Plus size={13} /> Adicionar fluxo
           </button>
+          <label className="qve-json-toggle">
+            <input
+              type="checkbox"
+              checked={showJsonFields}
+              onChange={(e) => setShowJsonFields(e.target.checked)}
+            />
+            <span>Campo no JSON</span>
+          </label>
         </div>
       </div>
     );
@@ -388,15 +412,17 @@ export function QuickValueEditor({
           <span>Indicador</span>
           <input value={item.label} onChange={(e) => patchItem({ label: e.target.value })} />
         </label>
-        <label className="field">
-          <span>Campo no JSON</span>
-          <input
-            className="qve-json-input"
-            value={getJsonField(item.label)}
-            onChange={(e) => setJsonField(item.label, e.target.value)}
-            placeholder="ex: kpi.sla_atual"
-          />
-        </label>
+        {showJsonFields && (
+          <label className="field">
+            <span>Campo no JSON</span>
+            <input
+              className="qve-json-input"
+              value={getJsonField(item.label)}
+              onChange={(e) => setJsonField(item.label, e.target.value)}
+              placeholder="ex: kpi.sla_atual"
+            />
+          </label>
+        )}
         <label className="field">
           <span>Valor Atual</span>
           <input

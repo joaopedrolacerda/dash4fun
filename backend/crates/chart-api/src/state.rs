@@ -1,13 +1,19 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chart_core::{ChartEngine, ThemePlugin};
 use chart_plugins::{default_engine, themes::builtin_themes};
 use chart_render::NativeSvgRenderer;
 use moka::future::Cache;
+use mongodb::Client as MongoClient;
+use reqwest::redirect::Policy;
+use reqwest::Client as HttpClient;
+use tokio::sync::RwLock;
 use tracing::warn;
 
 use crate::config::{AppConfig, RouteConfig};
+use crate::secrets::SecretResolver;
 
 pub const DEV_JWT_SECRET_FALLBACK: &str = "dev-insecure-jwt-secret-change-in-production";
 pub const DEV_ADMIN_KEY_FALLBACK: &str = "dev-insecure-admin-key-change-in-production";
@@ -24,6 +30,9 @@ pub struct AppState {
     pub config: AppConfig,
     pub routes_by_id: HashMap<String, RouteConfig>,
     pub cache: Cache<String, CachedResponse>,
+    pub mongo_clients: RwLock<HashMap<String, MongoClient>>,
+    pub http_client: HttpClient,
+    pub secrets: Arc<SecretResolver>,
     pub embed_jwt_secret: String,
     pub admin_api_key: String,
 }
@@ -63,12 +72,22 @@ impl AppState {
             DEV_ADMIN_KEY_FALLBACK,
         );
 
+        let http_client = HttpClient::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(Policy::none())
+            .build()
+            .expect("Falha ao inicializar cliente HTTP do proxy");
+        let secrets = Arc::new(SecretResolver::from_env());
+
         Self {
             engine,
             renderer,
             config,
             routes_by_id,
             cache,
+            mongo_clients: RwLock::new(HashMap::new()),
+            http_client,
+            secrets,
             embed_jwt_secret,
             admin_api_key,
         }

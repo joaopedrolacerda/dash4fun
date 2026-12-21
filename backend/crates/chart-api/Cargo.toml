@@ -19,6 +19,12 @@ serde_yaml.workspace = true
 moka.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+mongodb.workspace = true
+futures-util.workspace = true
+dotenvy.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+async-trait.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

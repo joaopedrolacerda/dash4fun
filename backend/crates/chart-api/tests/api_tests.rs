@@ -274,3 +274,37 @@ async fn test_parse_with_transforms_sum_and_pct() {
     assert_eq!(v["data"]["unit"], "%");
     assert_eq!(v["data"]["series"][0]["values"], json!([75.0, 25.0]));
 }
+
+#[tokio::test]
+async fn test_secrets_status_and_http_ssrf_blocked() {
+    let app = test_app();
+
+    let status_res = app
+        .clone()
+        .oneshot(Request::get("/api/secrets/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status_res.status(), StatusCode::OK);
+    let body = to_bytes(status_res.into_body(), usize::MAX).await.unwrap();
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let ids: Vec<&str> = v["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["env", "file", "azure-kv", "gcp-sm", "vault"]);
+
+    let ssrf_res = app
+        .oneshot(
+            Request::post("/api/sources/http/inspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "url": "http://169.254.169.254/latest/meta-data" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ssrf_res.status(), StatusCode::BAD_REQUEST);
+}

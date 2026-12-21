@@ -19,6 +19,7 @@ const SOURCE_KINDS: { kind: WidgetSource['kind']; label: string }[] = [
   { kind: 'text', label: 'Texto' },
   { kind: 'route', label: 'Rota API' },
   { kind: 'http', label: 'HTTP / REST' },
+  { kind: 'mongodb', label: 'MongoDB' },
   { kind: 'gcp', label: 'GCP' },
   { kind: 'mcp', label: 'MCP' },
 ];
@@ -37,7 +38,10 @@ export function SourceConfigForm({
   const routeNeedsAuth = selectedRoute ? selectedRoute.auth_mode !== 'public' : false;
 
   const yamlSnippet =
-    source.kind === 'http' || source.kind === 'gcp' || source.kind === 'mcp'
+    source.kind === 'http' ||
+    source.kind === 'mongodb' ||
+    source.kind === 'gcp' ||
+    source.kind === 'mcp'
       ? buildRouteYamlSnippet(source, widgetId)
       : '';
 
@@ -105,7 +109,7 @@ export function SourceConfigForm({
       {source.kind === 'http' && (
         <div className="source-form-grid">
           <label className="field field-wide">
-            <span>URL da API (retornando JSON com CORS liberado)</span>
+            <span>URL da API (executada via proxy seguro no backend)</span>
             <input
               value={source.url}
               onChange={(e) => onChange({ ...source, url: e.target.value })}
@@ -137,14 +141,115 @@ export function SourceConfigForm({
             />
           </label>
           <label className="field">
-            <span>Header Authorization (opcional)</span>
+            <span>Ref. do segredo (SecretResolver)</span>
             <input
-              type="password"
-              value={source.authHeader ?? ''}
-              onChange={(e) => onChange({ ...source, authHeader: e.target.value })}
-              placeholder="Bearer ..."
+              value={source.authSecretRef ?? ''}
+              onChange={(e) => onChange({ ...source, authSecretRef: e.target.value || undefined })}
+              placeholder="env://API_TOKEN ou azure-kv://..."
             />
           </label>
+          <label className="field">
+            <span>Header HTTP</span>
+            <input
+              value={source.authHeaderName ?? 'Authorization'}
+              onChange={(e) => onChange({ ...source, authHeaderName: e.target.value || 'Authorization' })}
+              placeholder="Authorization ou X-API-Key"
+            />
+          </label>
+          <label className="field">
+            <span>Esquema</span>
+            <select
+              value={source.authScheme ?? 'Bearer'}
+              onChange={(e) =>
+                onChange({ ...source, authScheme: e.target.value as 'Bearer' | 'Basic' | 'Raw' })
+              }
+            >
+              <option value="Bearer">Bearer</option>
+              <option value="Basic">Basic</option>
+              <option value="Raw">Raw</option>
+            </select>
+          </label>
+          <div className="source-hint field-wide">
+            As chaves reais <strong>nunca</strong> ficam no navegador nem no YAML — o backend resolve{' '}
+            <code>env://</code>, <code>file://</code>, <code>azure-kv://</code>,{' '}
+            <code>gcp-sm://</code> ou <code>vault://</code> com cache e proteção anti-SSRF.
+          </div>
+        </div>
+      )}
+
+      {source.kind === 'mongodb' && (
+        <div className="source-form-grid">
+          <label className="field">
+            <span>Variável de ambiente (uri_env)</span>
+            <input
+              value={source.uriEnv}
+              onChange={(e) => onChange({ ...source, uriEnv: e.target.value })}
+              placeholder="MONGODB_URI"
+            />
+          </label>
+          <label className="field">
+            <span>Modo</span>
+            <select
+              value={source.mode}
+              onChange={(e) =>
+                onChange({ ...source, mode: e.target.value as 'find' | 'aggregate' })
+              }
+            >
+              <option value="find">Find (filtro)</option>
+              <option value="aggregate">Aggregate (pipeline)</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Database</span>
+            <input
+              value={source.database}
+              onChange={(e) => onChange({ ...source, database: e.target.value })}
+              placeholder="loja"
+            />
+          </label>
+          <label className="field">
+            <span>Collection</span>
+            <input
+              value={source.collection}
+              onChange={(e) => onChange({ ...source, collection: e.target.value })}
+              placeholder="vendas"
+            />
+          </label>
+          <label className="field">
+            <span>Campo de rótulo</span>
+            <input
+              value={source.labelField}
+              onChange={(e) => onChange({ ...source, labelField: e.target.value })}
+              placeholder="_id"
+            />
+          </label>
+          <label className="field">
+            <span>Campos de valor (vírgula)</span>
+            <input
+              value={source.valueFields}
+              onChange={(e) => onChange({ ...source, valueFields: e.target.value })}
+              placeholder="total"
+            />
+          </label>
+          <label className="field field-wide">
+            <span>{source.mode === 'aggregate' ? 'Pipeline JSON' : 'Filtro JSON'}</span>
+            <textarea
+              className="source-textarea"
+              value={source.mode === 'aggregate' ? (source.pipelineJson ?? '[]') : (source.filterJson ?? '{}')}
+              onChange={(e) =>
+                onChange(
+                  source.mode === 'aggregate'
+                    ? { ...source, pipelineJson: e.target.value }
+                    : { ...source, filterJson: e.target.value },
+                )
+              }
+            />
+          </label>
+          <div className="source-hint field-wide">
+            Conector nativo <strong>somente leitura</strong> ativo no backend Rust. Defina{' '}
+            <code>{source.uriEnv || 'MONGODB_URI'}</code> em <code>backend/.env</code> (nunca
+            coloque senhas no YAML).
+          </div>
         </div>
       )}
 

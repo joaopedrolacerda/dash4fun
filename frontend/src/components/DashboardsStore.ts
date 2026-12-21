@@ -1,5 +1,60 @@
-import type { DashboardWidget } from './DashBuilderView';
-import { STARTER_WIDGETS } from './DashBuilderView';
+import type { StyleOverride, TransformStep } from '../api/types';
+import type { WidgetSource } from './DataSourceHelpers';
+
+export interface DashboardWidget {
+  id: string;
+  text: string;
+  title?: string;
+  chartOverride?: string;
+  style?: StyleOverride;
+  transforms?: TransformStep[];
+  jsonFields?: Record<string, string>;
+  routeId?: string;
+  routeToken?: string;
+  /** Intervalo de atualização automática (polling) em segundos para cards de API/Rota. 0/undefined = manual. */
+  refreshIntervalSec?: number;
+  /** Fonte direta HTTP API, MongoDB ou campo legado (`route`) mantido para retrocompatibilidade. */
+  source?: WidgetSource;
+  span: 1 | 2;
+}
+
+export const STARTER_WIDGETS: DashboardWidget[] = [
+  {
+    id: 'w-ranking',
+    text: 'ranking de vendedores: Ana 45 mil, Bruno 62 mil, Carla 38 mil, Diego 54 mil',
+    span: 1,
+  },
+  {
+    id: 'w-share',
+    text: 'participação por região: SP 45% RJ 30% MG 25%',
+    span: 1,
+  },
+  {
+    id: 'w-meta',
+    text: 'meta de vendas: atingimos 82 mil de 100 mil',
+    span: 2,
+  },
+];
+
+export function loadDashboardWidgets(): DashboardWidget[] {
+  try {
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) return STARTER_WIDGETS;
+    const parsed = JSON.parse(raw) as DashboardWidget[];
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {
+    // ignore corrupt storage
+  }
+  return STARTER_WIDGETS;
+}
+
+export function saveDashboardWidgets(widgets: DashboardWidget[]): void {
+  try {
+    localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(widgets));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface DashboardRecord {
   id: string;

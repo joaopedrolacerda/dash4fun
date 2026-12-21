@@ -193,7 +193,7 @@ export function EmbedModal({ routes, initialRouteId, onClose }: EmbedModalProps)
               <iframe
                 key={iframeSrc}
                 src={iframeSrc}
-                title="Text2Chart Live Embed Preview"
+                title="Dash4Fun Live Embed Preview"
                 className="embed-live-frame"
                 referrerPolicy="no-referrer"
               />

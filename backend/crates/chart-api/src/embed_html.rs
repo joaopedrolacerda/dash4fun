@@ -16,7 +16,7 @@ pub fn render_embed_page(route_id: &str, requires_auth: bool) -> String {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <title>Text2Chart Embed — {safe_id}</title>
+  <title>Dash4Fun Embed — {safe_id}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html, body {{ width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: Inter, system-ui, sans-serif; }}

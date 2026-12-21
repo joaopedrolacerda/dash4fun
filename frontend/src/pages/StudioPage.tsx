@@ -158,7 +158,11 @@ export function StudioPage() {
   };
 
   const handleCreateCustomDashboard = (dash: DashboardRecord) => {
-    persistDashboards([dash, ...dashboards]);
+    setDashboards((prev) => {
+      const next = [dash, ...prev];
+      saveDashboards(next);
+      return next;
+    });
     openDashboard(dash.id);
   };
 
@@ -216,44 +220,51 @@ export function StudioPage() {
     options?: { navigate?: boolean },
   ) => {
     if (added.length === 0) return;
-    const targetId =
-      activeDashboardId ??
-      (lastDashboardId && dashboards.some((d) => d.id === lastDashboardId)
-        ? lastDashboardId
-        : dashboards[0]?.id ?? null);
 
-    if (!targetId) {
-      const created = createDashboardFromTemplate('blank', 'Meu Dashboard');
-      created.widgets = [...added];
-      persistDashboards([created]);
+    let resolvedTargetId = '';
+    let resolvedToastMsg = '';
+
+    setDashboards((prev) => {
+      const targetId =
+        activeDashboardId ??
+        (lastDashboardId && prev.some((d) => d.id === lastDashboardId)
+          ? lastDashboardId
+          : prev[0]?.id ?? null);
+
+      if (!targetId) {
+        const created = createDashboardFromTemplate('blank', 'Meu Dashboard');
+        created.widgets = [...added];
+        const next = [created];
+        saveDashboards(next);
+        resolvedTargetId = created.id;
+        resolvedToastMsg = `Adicionado ${added.length} card(s) em "${created.name}"`;
+        return next;
+      }
+
+      const now = new Date().toISOString();
+      const targetDash = prev.find((d) => d.id === targetId);
+      const next = prev.map((d) =>
+        d.id === targetId
+          ? { ...d, updatedAt: now, widgets: [...added, ...d.widgets] }
+          : d,
+      );
+      saveDashboards(next);
+      resolvedTargetId = targetId;
+      resolvedToastMsg = `Plugado em "${targetDash?.name ?? 'Dashboard'}"`;
+      return next;
+    });
+
+    if (resolvedTargetId) {
       if (options?.navigate) {
-        openDashboard(created.id);
+        openDashboard(resolvedTargetId);
       } else {
-        setLastDashboardId(created.id);
-        saveActiveDashboardId(created.id);
+        setLastDashboardId(resolvedTargetId);
+        saveActiveDashboardId(resolvedTargetId);
         setToast({
-          message: `Adicionado ${added.length} card(s) em "${created.name}"`,
-          dashboardId: created.id,
+          message: resolvedToastMsg,
+          dashboardId: resolvedTargetId,
         });
       }
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const targetDash = dashboards.find((d) => d.id === targetId);
-    const next = dashboards.map((d) =>
-      d.id === targetId
-        ? { ...d, updatedAt: now, widgets: [...added, ...d.widgets] }
-        : d,
-    );
-    persistDashboards(next);
-    if (options?.navigate) {
-      openDashboard(targetId);
-    } else {
-      setToast({
-        message: `Plugado em "${targetDash?.name ?? 'Dashboard'}"`,
-        dashboardId: targetId,
-      });
     }
   };
 
@@ -371,7 +382,7 @@ export function StudioPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `text2chart-${spec.chart_type}.${format}`;
+      a.download = `dash4fun-${spec.chart_type}.${format}`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -412,7 +423,7 @@ export function StudioPage() {
             <BarChart3 size={18} />
           </div>
           <div>
-            <strong>Text2Chart</strong>
+            <strong>Dash4Fun</strong>
             <span className="brand-sub">Determinístico • Sem IA • Rust + ECharts</span>
           </div>
         </div>

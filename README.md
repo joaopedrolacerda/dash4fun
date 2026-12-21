@@ -1,4 +1,4 @@
-# Text2Chart
+# Dash4Fun
 
 > Motor determinístico de geração de gráficos (**100% sem IA**) com backend em **Rust** otimizado para grandes volumes de dados, arquitetura totalmente plugável, **34 tipos de gráficos** sobre **5 Data Shapes canônicos**, rotas configuráveis via `routes.yaml` e **embed autenticado via `<iframe>`**.
 
@@ -11,7 +11,7 @@
 ## Estrutura Atual (Fases 1, 2 e 3)
 
 ```text
-text2chart/
+dash4fun/
 ├── AGENTS.md                    # Convenções, traits, invariantes de segurança e roadmap
 ├── docs/
 │   ├── ARCHITECTURE.md          # Blueprint completo da arquitetura

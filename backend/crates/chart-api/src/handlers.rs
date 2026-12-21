@@ -90,7 +90,7 @@ pub struct RouteSummary {
 pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "service": "text2chart-api",
+        "service": "dash4fun-api",
         "routes_loaded": state.config.routes.len(),
         "charts_registered": state.engine.list_charts().len()
     }))

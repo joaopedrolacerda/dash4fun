@@ -3,7 +3,7 @@ name = "chart-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-Rust server-side SVG and PNG chart renderer (resvg) for Text2Chart"
+description = "Pure-Rust server-side SVG and PNG chart renderer (resvg) for Dash4Fun"
 
 [dependencies]
 chart-core.workspace = true

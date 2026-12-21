@@ -190,7 +190,7 @@ pub async fn get_or_create_client(
     })?;
     opts.connect_timeout = Some(Duration::from_secs(5));
     opts.server_selection_timeout = Some(Duration::from_secs(5));
-    opts.app_name = Some("text2chart-api".to_string());
+    opts.app_name = Some("dash4fun-api".to_string());
 
     let client = Client::with_options(opts).map_err(|e| {
         CoreError::InvalidData(format!("Falha ao inicializar cliente MongoDB: {e}"))

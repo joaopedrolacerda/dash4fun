@@ -31,7 +31,7 @@ async fn main() {
     let state = Arc::new(AppState::from_config(config));
     let app = build_router(state);
 
-    info!(%addr, routes = route_count, "Text2Chart API iniciada");
+    info!(%addr, routes = route_count, "Dash4Fun API iniciada");
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

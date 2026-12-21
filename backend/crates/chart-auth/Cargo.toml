@@ -3,7 +3,7 @@ name = "chart-auth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pluggable authentication providers for Text2Chart API and iframe embeds (pure-Rust HS256 JWT, API Key, Origin Allowlist, CSP frame-ancestors)"
+description = "Pluggable authentication providers for Dash4Fun API and iframe embeds (pure-Rust HS256 JWT, API Key, Origin Allowlist, CSP frame-ancestors)"
 
 [dependencies]
 chart-core.workspace = true

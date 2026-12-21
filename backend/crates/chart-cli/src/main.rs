@@ -18,7 +18,7 @@ fn main() {
 }
 
 fn print_usage() {
-    println!("Text2Chart CLI (Fase 1 - Motor Determinístico em Rust)");
+    println!("Dash4Fun CLI (Fase 1 - Motor Determinístico em Rust)");
     println!();
     println!("Uso:");
     println!("  chart-cli types                                     Lista os 34 tipos de gráficos agrupados por Data Shape");
@@ -96,7 +96,7 @@ fn cmd_demo(engine: &chart_core::ChartEngine) {
         ),
     ];
 
-    println!("=== Demo Text2Chart (5 Data Shapes, 100% sem IA) ===");
+    println!("=== Demo Dash4Fun (5 Data Shapes, 100% sem IA) ===");
     println!();
 
     for (label, input) in samples {

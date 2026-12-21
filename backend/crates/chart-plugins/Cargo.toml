@@ -3,7 +3,7 @@ name = "chart-plugins"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Built-in catalog of 34 ECharts ChartPlugins and 4 ThemePlugins for Text2Chart"
+description = "Built-in catalog of 34 ECharts ChartPlugins and 4 ThemePlugins for Dash4Fun"
 
 [dependencies]
 chart-core.workspace = true

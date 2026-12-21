@@ -19,61 +19,14 @@ import type {
   MongoStatusResponse,
   SecretResolverStatusResponse,
 } from '../api/types';
-import type { WidgetSource } from './DataSourceHelpers';
+import {
+  parseMongoJsonFields,
+  type MongoWidgetSource,
+} from './DataSourceHelpers';
 import { PollIntervalPicker } from './HttpApiConfigForm';
 import { upsertSemanticSourceFromInspect } from './SemanticCatalogStore';
 
-export type MongoWidgetSource = Extract<WidgetSource, { kind: 'mongodb' }>;
-
-export function parseMongoJsonFields(source: MongoWidgetSource): {
-  filter?: Record<string, unknown>;
-  pipeline?: Record<string, unknown>[];
-  sort?: Record<string, unknown>;
-} {
-  if (source.mode === 'aggregate') {
-    const rawPipe = source.pipelineJson?.trim() || '[]';
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawPipe);
-    } catch {
-      throw new Error('Pipeline JSON inválido. Use um array de estágios (ex: [{ "$group": ... }]).');
-    }
-    if (!Array.isArray(parsed)) {
-      throw new Error('O pipeline de aggregation precisa ser um array JSON ([ ... ]).');
-    }
-    return { pipeline: parsed as Record<string, unknown>[] };
-  }
-
-  let filter: Record<string, unknown> = {};
-  if (source.filterJson?.trim()) {
-    try {
-      const parsed = JSON.parse(source.filterJson.trim()) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Filtro MongoDB precisa ser um objeto JSON ({ ... }).');
-      }
-      filter = parsed as Record<string, unknown>;
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Filtro MongoDB')) throw err;
-      throw new Error('Filtro JSON inválido. Exemplo: { "status": "pago" } ou {}.');
-    }
-  }
-
-  let sort: Record<string, unknown> | undefined;
-  if (source.sortJson?.trim()) {
-    try {
-      const parsed = JSON.parse(source.sortJson.trim()) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Sort MongoDB precisa ser um objeto JSON (ex: { "total": -1 }).');
-      }
-      sort = parsed as Record<string, unknown>;
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Sort MongoDB')) throw err;
-      throw new Error('Sort JSON inválido. Exemplo: { "total": -1 }.');
-    }
-  }
-
-  return { filter, sort };
-}
+export type { MongoWidgetSource };
 
 interface MongoConfigFormProps {
   source: MongoWidgetSource;

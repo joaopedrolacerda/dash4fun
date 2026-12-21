@@ -25,22 +25,23 @@ import {
   queryHttpProxyToChart,
   queryMongoToChart,
 } from '../api/client';
-import type { ChartSpec, StyleOverride, TransformStep } from '../api/types';
+import type { ChartSpec } from '../api/types';
 import { AddBlockModal } from './AddBlockModal';
 import type { SelectableRoute } from './CustomRoutesStore';
 import {
   DASHBOARD_TEMPLATES,
   parseImportedDashboardJson,
   type DashboardRecord,
+  type DashboardWidget,
 } from './DashboardsStore';
 import {
   fetchHttpSourceAsDsl,
   formatPollInterval,
+  parseMongoJsonFields,
   type WidgetSource,
 } from './DataSourceHelpers';
 import { EChartView } from './EChartView';
 import { computeKpiStats } from './KpiSummaryBar';
-import { parseMongoJsonFields } from './MongoConfigForm';
 import {
   serializeFlow,
   serializeMetric,
@@ -49,62 +50,7 @@ import {
 import { hasCustomStyle } from './StyleEditorPanel';
 import { WidgetEditorDrawer } from './WidgetEditorDrawer';
 
-export interface DashboardWidget {
-  id: string;
-  text: string;
-  title?: string;
-  chartOverride?: string;
-  style?: StyleOverride;
-  transforms?: TransformStep[];
-  jsonFields?: Record<string, string>;
-  routeId?: string;
-  routeToken?: string;
-  /** Intervalo de atualização automática (polling) em segundos para cards de API/Rota. 0/undefined = manual. */
-  refreshIntervalSec?: number;
-  /** Fonte direta HTTP API ou campo legado (`route`) mantido para retrocompatibilidade. */
-  source?: WidgetSource;
-  span: 1 | 2;
-}
-
-const STORAGE_KEY = 't2c_dashboard_v1';
-
-export const STARTER_WIDGETS: DashboardWidget[] = [
-  {
-    id: 'w-ranking',
-    text: 'ranking de vendedores: Ana 45 mil, Bruno 62 mil, Carla 38 mil, Diego 54 mil',
-    span: 1,
-  },
-  {
-    id: 'w-share',
-    text: 'participação por região: SP 45% RJ 30% MG 25%',
-    span: 1,
-  },
-  {
-    id: 'w-meta',
-    text: 'meta de vendas: atingimos 82 mil de 100 mil',
-    span: 2,
-  },
-];
-
-export function loadDashboardWidgets(): DashboardWidget[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return STARTER_WIDGETS;
-    const parsed = JSON.parse(raw) as DashboardWidget[];
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-  } catch {
-    // ignore corrupt storage
-  }
-  return STARTER_WIDGETS;
-}
-
-export function saveDashboardWidgets(widgets: DashboardWidget[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(widgets));
-  } catch {
-    // ignore storage quota errors
-  }
-}
+export type { DashboardWidget };
 
 function resolveWidgetRouteId(w: DashboardWidget): string | undefined {
   if (w.routeId) return w.routeId;
@@ -538,7 +484,7 @@ export function DashBuilderView({
     const a = document.createElement('a');
     a.href = url;
     const slug = dashboard.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dashboard';
-    a.download = `text2chart-${slug}.json`;
+    a.download = `dash4fun-${slug}.json`;
     a.click();
     URL.revokeObjectURL(url);
     setMoreMenuOpen(false);

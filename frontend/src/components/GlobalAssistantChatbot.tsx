@@ -268,7 +268,7 @@ function initialMessages(): ChatMessage[] {
     {
       id: 'welcome',
       role: 'bot',
-      text: 'Oi! Sou o assistente determinístico do Text2Chart (sem IA). Posso tirar dúvidas rápidas, montar um dashboard inteiro ou criar um gráfico passo a passo.',
+      text: 'Oi! Sou o assistente determinístico do Dash4Fun (sem IA). Posso tirar dúvidas rápidas, montar um dashboard inteiro ou criar um gráfico passo a passo.',
     },
   ];
 }
@@ -745,7 +745,7 @@ export function GlobalAssistantChatbot({
           type="button"
           className="chatbot-fab"
           onClick={() => onOpenChange(true)}
-          aria-label="Abrir Assistente Text2Chart"
+          aria-label="Abrir Assistente Dash4Fun"
         >
           <MessageCircle size={18} />
           <span>Assistente</span>
@@ -753,12 +753,12 @@ export function GlobalAssistantChatbot({
       )}
 
       {open && (
-        <section className="chatbot-window" aria-label="Assistente Determinístico Text2Chart">
+        <section className="chatbot-window" aria-label="Assistente Determinístico Dash4Fun">
           <div className="chatbot-header">
             <div className="chatbot-header-title">
               <Bot size={16} />
               <div>
-                <strong>Assistente Text2Chart</strong>
+                <strong>Assistente Dash4Fun</strong>
                 <span>100% Determinístico • Sem IA</span>
               </div>
             </div>

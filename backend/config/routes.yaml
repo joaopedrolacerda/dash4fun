@@ -1,4 +1,4 @@
-# Configuração declarativa de rotas do Text2Chart (Fase 2)
+# Configuração declarativa de rotas do Dash4Fun (Fase 2)
 # IMPORTANTE: nunca coloque segredos (tokens, API keys, Service Accounts) neste arquivo.
 # Utilize sempre variáveis de ambiente referenciadas pelos campos *_env.
 

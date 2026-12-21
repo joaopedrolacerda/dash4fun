@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
@@ -7,9 +7,11 @@ import {
   FileJson,
   LayoutDashboard,
   LayoutGrid,
+  Moon,
   Plus,
   Route,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import {
   downloadRenderedChart,
@@ -58,6 +60,8 @@ import {
 import { JsonPreviewPanel } from '../components/JsonPreviewPanel';
 import { KpiSummaryBar } from '../components/KpiSummaryBar';
 import { QuickValueEditor } from '../components/QuickValueEditor';
+import { MongoCatalogPanel } from '../components/MongoCatalogPanel';
+import { collectAllSemanticSources, loadSemanticCatalog } from '../components/SemanticCatalogStore';
 import { RoutesPanel } from '../components/RoutesPanel';
 import { SAMPLE_TEMPLATES } from '../components/SampleTemplates';
 import { hasCustomStyle, StyleEditorPanel } from '../components/StyleEditorPanel';
@@ -67,21 +71,31 @@ type StudioTab = 'dash' | 'studio' | 'routes' | 'catalog';
 type StudioStep = 'data' | 'transform' | 'visual';
 type DataSubMode = 'text' | 'table';
 type InspectorTab = 'diagnostics' | 'json';
+type UiTheme = 'dark' | 'light' | 'dracula';
 
-const QUICK_COMMANDS = [
-  { label: '+ Ranking', insert: 'ranking de vendedores: Ana 45 mil, Bruno 62 mil, Carla 38 mil', replace: true },
-  { label: '+ Evolução', insert: 'evolução da receita: Jan 120, Fev 150, Mar 142, Abr 195', replace: true },
-  { label: '+ Pizza %', insert: 'distribuição em pizza de estados: SP 45% RJ 30% MG 25%', replace: true },
-  { label: '+ Meta', insert: 'meta de vendas: atingimos 82 mil de 100 mil', replace: true },
-  { label: '+ Fluxo', insert: 'funil: Tráfego -> Site: 1000\nSite -> Carrinho: 320\nCarrinho -> Compra: 140', replace: true },
-  { label: '+ Ordenar', insert: '\nordenado', replace: false },
-  { label: '+ Top 5', insert: '\ntop 5', replace: false },
-];
+const UI_THEME_STORAGE_KEY = 'dash4fun_ui_theme';
+
+function loadUiTheme(): UiTheme {
+  try {
+    const saved = localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light' || saved === 'dracula') return saved;
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
+
+function uiThemeToChartTheme(ui: UiTheme): string {
+  if (ui === 'light') return 'default';
+  if (ui === 'dracula') return 'dracula';
+  return 'dark';
+}
 
 const DEFAULT_THEMES: ThemeSummary[] = [
-  { id: 'default', name: 'Padrão' },
+  { id: 'default', name: 'Padrão (White)' },
   { id: 'corporate', name: 'Corporativo' },
   { id: 'dark', name: 'Dark Studio' },
+  { id: 'dracula', name: 'Dracula' },
   { id: 'minimal-print', name: 'Minimal Print' },
 ];
 
@@ -102,6 +116,25 @@ export function StudioPage() {
   // Global deterministic chatbot state
   const [chatbotOpen, setChatbotOpen] = useState(false);
   const [chatbotRequestedMode, setChatbotRequestedMode] = useState<ChatbotMode | null>(null);
+  const [requestedSource, setRequestedSource] = useState<string | null>(null);
+  const [mongoOpen, setMongoOpen] = useState(false);
+  const [returnToChat, setReturnToChat] = useState<{ tab: StudioTab; id: string } | null>(null);
+
+  useEffect(() => {
+    if (tab !== 'routes') {
+      setMongoOpen(false);
+      setReturnToChat(null);
+    }
+  }, [tab]);
+
+  const useSourceInChat = (id: string) => {
+    if (returnToChat) setTab(returnToChat.tab);
+    setReturnToChat(null);
+    setRequestedSource(id);
+    setChatbotRequestedMode('nl');
+    setChatbotOpen(true);
+  };
+
 
   // Toast when plugging from Studio -> Dashboard
   const [toast, setToast] = useState<{ message: string; dashboardId: string } | null>(null);
@@ -114,8 +147,23 @@ export function StudioPage() {
   const [previewSourceLabel, setPreviewSourceLabel] = useState<string>('Preview local');
   const [studioJsonFields, setStudioJsonFields] = useState<Record<string, string>>({});
   const [transforms, setTransforms] = useState<TransformStep[]>([]);
-  const [theme, setTheme] = useState('dark');
+  const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadUiTheme());
+  const [theme, setTheme] = useState<string>(() => uiThemeToChartTheme(loadUiTheme()));
   const [styleOverride, setStyleOverride] = useState<StyleOverride>({});
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = uiTheme;
+    try {
+      localStorage.setItem(UI_THEME_STORAGE_KEY, uiTheme);
+    } catch {
+      // ignore
+    }
+  }, [uiTheme]);
+
+  const handleSelectUiTheme = (next: UiTheme) => {
+    setUiTheme(next);
+    setTheme(uiThemeToChartTheme(next));
+  };
   const [overrideChart, setOverrideChart] = useState<string | null>(null);
   const [titleOverride, setTitleOverride] = useState('');
   const [maxPoints, setMaxPoints] = useState<number>(2000);
@@ -129,7 +177,7 @@ export function StudioPage() {
   const [embedOpen, setEmbedOpen] = useState(false);
   const [embedRouteId, setEmbedRouteId] = useState<string | undefined>(undefined);
 
-  const allSelectableRoutes = mergeRoutes(routes, customRoutes);
+  const allSelectableRoutes = useMemo(() => mergeRoutes(routes, customRoutes), [routes, customRoutes]);
   const activeDashboard = activeDashboardId
     ? dashboards.find((d) => d.id === activeDashboardId) ?? null
     : null;
@@ -215,56 +263,42 @@ export function StudioPage() {
     saveCustomRoutes(next);
   };
 
+  // Chat actions can remain clickable after other cards have been edited.
+  const latestDashboards = useRef(dashboards);
+  useEffect(() => {
+    latestDashboards.current = dashboards;
+  }, [dashboards]);
+
   const insertWidgetsIntoTargetDashboard = (
     added: DashboardWidget[],
     options?: { navigate?: boolean },
   ) => {
     if (added.length === 0) return;
 
-    let resolvedTargetId = '';
-    let resolvedToastMsg = '';
+    // Resolve the destination before scheduling state updates. React may defer an updater.
+    const current = latestDashboards.current;
+    const existing = current.find((d) => d.id === activeDashboardId)
+      ?? current.find((d) => d.id === lastDashboardId)
+      ?? current[0];
+    const target = existing ?? createDashboardFromTemplate('blank', 'Meu Dashboard');
+    const updated = {
+      ...target,
+      updatedAt: new Date().toISOString(),
+      widgets: [...added, ...target.widgets],
+    };
+    const next = existing ? current.map((d) => d.id === target.id ? updated : d) : [updated];
+    latestDashboards.current = next;
+    persistDashboards(next);
 
-    setDashboards((prev) => {
-      const targetId =
-        activeDashboardId ??
-        (lastDashboardId && prev.some((d) => d.id === lastDashboardId)
-          ? lastDashboardId
-          : prev[0]?.id ?? null);
-
-      if (!targetId) {
-        const created = createDashboardFromTemplate('blank', 'Meu Dashboard');
-        created.widgets = [...added];
-        const next = [created];
-        saveDashboards(next);
-        resolvedTargetId = created.id;
-        resolvedToastMsg = `Adicionado ${added.length} card(s) em "${created.name}"`;
-        return next;
-      }
-
-      const now = new Date().toISOString();
-      const targetDash = prev.find((d) => d.id === targetId);
-      const next = prev.map((d) =>
-        d.id === targetId
-          ? { ...d, updatedAt: now, widgets: [...added, ...d.widgets] }
-          : d,
-      );
-      saveDashboards(next);
-      resolvedTargetId = targetId;
-      resolvedToastMsg = `Plugado em "${targetDash?.name ?? 'Dashboard'}"`;
-      return next;
-    });
-
-    if (resolvedTargetId) {
-      if (options?.navigate) {
-        openDashboard(resolvedTargetId);
-      } else {
-        setLastDashboardId(resolvedTargetId);
-        saveActiveDashboardId(resolvedTargetId);
-        setToast({
-          message: resolvedToastMsg,
-          dashboardId: resolvedTargetId,
-        });
-      }
+    if (options?.navigate) {
+      openDashboard(target.id);
+    } else {
+      setLastDashboardId(target.id);
+      saveActiveDashboardId(target.id);
+      setToast({
+        message: `Plugado em "${target.name}"`,
+        dashboardId: target.id,
+      });
     }
   };
 
@@ -287,7 +321,7 @@ export function StudioPage() {
     const newWidget: DashboardWidget = {
       id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       text: targetText,
-      chartOverride: customChart ?? overrideChart ?? undefined,
+      chartOverride: customChart ?? spec?.chart_type ?? overrideChart ?? undefined,
       style: hasCustomStyle(styleOverride) ? styleOverride : undefined,
       jsonFields: Object.keys(studioJsonFields).length > 0 ? { ...studioJsonFields } : undefined,
       transforms: transforms.length > 0 ? transforms : undefined,
@@ -318,8 +352,9 @@ export function StudioPage() {
     };
   }, []);
 
-  const runParse = useCallback(async () => {
+  const runParse = useCallback(async (signal: AbortSignal) => {
     if (!text.trim()) {
+      setLoading(false);
       setSpec(null);
       setError(null);
       return;
@@ -331,27 +366,35 @@ export function StudioPage() {
       const result = await parseTextToChart({
         text,
         chart_type: overrideChart ?? undefined,
+        auto_compatible: true,
         theme,
         title: titleOverride.trim() || undefined,
         max_points: maxPoints > 0 ? maxPoints : undefined,
         top_n: parsedTopN && parsedTopN > 0 ? parsedTopN : undefined,
         style: hasCustomStyle(styleOverride) ? styleOverride : undefined,
         transforms: transforms.length > 0 ? transforms : undefined,
-      });
+      }, signal);
+      if (signal.aborted) return;
       setSpec(result);
       setPreviewSourceLabel('Preview local');
       setApiOnline(true);
     } catch (err) {
+      if (signal.aborted) return;
+      setSpec(null);
       setError(err instanceof Error ? err.message : 'Erro ao interpretar texto');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [text, overrideChart, theme, titleOverride, maxPoints, topN, styleOverride, transforms]);
 
   useEffect(() => {
     if (tab !== 'studio') return;
-    const timer = window.setTimeout(runParse, 280);
-    return () => window.clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => runParse(controller.signal), 280);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [runParse, tab]);
 
   const handleExport = async (format: 'svg' | 'png' | 'json') => {
@@ -432,7 +475,10 @@ export function StudioPage() {
           <button
             type="button"
             className={`nav-tab ${tab === 'dash' ? 'nav-tab-active' : ''}`}
-            onClick={() => setTab('dash')}
+            onClick={() => {
+              setActiveDashboardId(null);
+              setTab('dash');
+            }}
           >
             <LayoutDashboard size={15} /> Dashboards ({dashboards.length})
           </button>
@@ -455,7 +501,7 @@ export function StudioPage() {
             className={`nav-tab ${tab === 'catalog' ? 'nav-tab-active' : ''}`}
             onClick={() => setTab('catalog')}
           >
-            <LayoutGrid size={15} /> Galeria ({charts.length || 34})
+            <LayoutGrid size={15} /> Galeria ({charts.length || 35})
           </button>
         </nav>
 
@@ -471,18 +517,32 @@ export function StudioPage() {
             {apiOnline === true ? 'API Rust online' : apiOnline === false ? 'API offline' : 'Conectando...'}
           </span>
 
-          <select
-            className="theme-select"
-            value={theme}
-            onChange={(e) => setTheme(e.target.value)}
-            aria-label="Tema visual"
-          >
-            {themes.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+          <div className="ui-theme-switcher" role="group" aria-label="Tema da aplicação">
+            <button
+              type="button"
+              className={`ui-theme-btn ${uiTheme === 'dark' ? 'ui-theme-btn-active' : ''}`}
+              onClick={() => handleSelectUiTheme('dark')}
+              title="Tema Dark"
+            >
+              <Moon size={13} /> Dark
+            </button>
+            <button
+              type="button"
+              className={`ui-theme-btn ${uiTheme === 'light' ? 'ui-theme-btn-active' : ''}`}
+              onClick={() => handleSelectUiTheme('light')}
+              title="Tema White"
+            >
+              <Sun size={13} /> White
+            </button>
+            <button
+              type="button"
+              className={`ui-theme-btn ${uiTheme === 'dracula' ? 'ui-theme-btn-active' : ''}`}
+              onClick={() => handleSelectUiTheme('dracula')}
+              title="Tema Dracula"
+            >
+              <Sparkles size={13} /> Dracula
+            </button>
+          </div>
 
           <button
             type="button"
@@ -531,6 +591,7 @@ export function StudioPage() {
           ) : (
             <DashboardsListView
               dashboards={dashboards}
+              onReorder={persistDashboards}
               onOpenDashboard={openDashboard}
               onCreateFromTemplate={handleCreateFromTemplate}
               onDuplicateDashboard={handleDuplicateDashboard}
@@ -606,59 +667,41 @@ export function StudioPage() {
 
                   {dataMode === 'text' ? (
                     <>
-                      <div className="quick-cmd-bar">
-                        {QUICK_COMMANDS.map((cmd) => (
-                          <button
-                            key={cmd.label}
-                            type="button"
-                            className="cmd-chip"
-                            onClick={() => {
-                              if (cmd.replace) {
-                                setText(cmd.insert);
-                                setOverrideChart(null);
-                                setTitleOverride('');
-                              } else {
-                                setText((prev) => `${prev.trim()}${cmd.insert}`);
-                              }
-                            }}
-                          >
-                            {cmd.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="template-strip">
-                        {SAMPLE_TEMPLATES.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            className={`tpl-chip ${text === tpl.text ? 'tpl-chip-active' : ''}`}
-                            onClick={() => {
-                              setText(tpl.text);
-                              setOverrideChart(null);
-                              setTitleOverride('');
-                            }}
-                            title={`Shape: ${tpl.shape}`}
-                          >
-                            {tpl.label}
-                          </button>
-                        ))}
-                      </div>
-
                       <textarea
                         className="text-editor"
                         value={text}
                         onChange={(e) => setText(e.target.value)}
-                        placeholder='Ex: "ranking de vendedores: Ana 45 mil, Bruno 62 mil", "SP 45% RJ 30% MG 25%", "meta de vendas: atingimos 82 mil de 100 mil" ou tabela Markdown...'
+                        placeholder={'Cole seus dados aqui (CSV, tabela Markdown ou formato simples).\nExemplo:\nJan: 120\nFev: 150\nMar: 190'}
                         spellCheck={false}
                       />
 
-                      <div className="editor-hint">
-                        <strong>Dicas rápidas:</strong> use <code>barras &quot;Título&quot;</code>,{' '}
-                        <code>@theme dark</code>, <code>A -&gt; B: 100</code> (Sankey),{' '}
-                        <code>A &gt; B: 10</code> (Treemap), <code>(x, y, tam)</code> (Bolhas) ou{' '}
-                        <code>KPI: 92% (meta 95%)</code>.
-                      </div>
+                      <details className="examples-disclosure">
+                        <summary>Inserir exemplo de sintaxe (opcional)</summary>
+                        <div className="examples-disclosure-body">
+                          <div className="template-strip">
+                            {SAMPLE_TEMPLATES.map((tpl) => (
+                              <button
+                                key={tpl.id}
+                                type="button"
+                                className={`tpl-chip ${text === tpl.text ? 'tpl-chip-active' : ''}`}
+                                onClick={() => {
+                                  setText(tpl.text);
+                                  setOverrideChart(null);
+                                  setTitleOverride('');
+                                }}
+                                title={`Shape: ${tpl.shape}`}
+                              >
+                                {tpl.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="editor-hint">
+                            <strong>Sintaxe rápida:</strong> <code>barras &quot;Título&quot;</code>,{' '}
+                            <code>A -&gt; B: 100</code> (Sankey), <code>A &gt; B: 10</code> (Treemap),{' '}
+                            <code>(x, y, tam)</code> (Bolhas) ou <code>KPI: 92% (meta 95%)</code>.
+                          </div>
+                        </div>
+                      </details>
                     </>
                   ) : (
                     <QuickValueEditor
@@ -724,14 +767,30 @@ export function StudioPage() {
 
               {step === 'visual' && (
                 <>
-                  <label className="field">
-                    <span>Título personalizado</span>
-                    <input
-                      value={titleOverride}
-                      onChange={(e) => setTitleOverride(e.target.value)}
-                      placeholder="Auto-detectado do texto"
-                    />
-                  </label>
+                  <div className="drawer-meta-grid">
+                    <label className="field">
+                      <span>Título personalizado</span>
+                      <input
+                        value={titleOverride}
+                        onChange={(e) => setTitleOverride(e.target.value)}
+                        placeholder="Auto-detectado do texto"
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Tema do gráfico</span>
+                      <select
+                        value={theme}
+                        onChange={(e) => setTheme(e.target.value)}
+                        aria-label="Tema do gráfico"
+                      >
+                        {themes.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                   <div className="step-section-divider">
                     <StyleEditorPanel
                       style={styleOverride}
@@ -792,16 +851,21 @@ export function StudioPage() {
                   </div>
                 </div>
 
+                {spec && overrideChart && overrideChart !== spec.chart_type && (
+                  <span className="muted" role="status">
+                    Mostrando {spec.chart_name} porque {overrideChart} não aceita estes dados.
+                  </span>
+                )}
                 {spec && (
                   <CompatibleChartStrip
                     recommendations={spec.recommendations}
                     activeChartId={spec.chart_type}
-                    overrideChartId={overrideChart}
+                    overrideChartId={overrideChart === spec.chart_type ? overrideChart : null}
                     onSelect={(id) => setOverrideChart(id)}
                   />
                 )}
 
-                {spec && <KpiSummaryBar data={spec.data} />}
+                {spec && spec.chart_type !== 'big-number' && <KpiSummaryBar data={spec.data} />}
 
                 {error && (
                   <div className="error-banner">
@@ -863,6 +927,21 @@ export function StudioPage() {
         )}
 
         {tab === 'routes' && (
+          <div className="routes-top-bar">
+            <div className="segmented">
+              <button className={`seg-btn ${!mongoOpen ? 'seg-btn-active' : ''}`} aria-pressed={!mongoOpen} onClick={() => setMongoOpen(false)}>Rotas</button>
+              <button className={`seg-btn ${mongoOpen ? 'seg-btn-active' : ''}`} aria-pressed={mongoOpen} onClick={() => setMongoOpen(true)}>Fontes MongoDB</button>
+            </div>
+            {returnToChat && <button className="btn btn-secondary btn-sm" onClick={() => useSourceInChat(returnToChat.id)}>Voltar ao chat</button>}
+          </div>
+        )}
+        {tab === 'routes' && mongoOpen && (
+          <MongoCatalogPanel
+            entries={collectAllSemanticSources(loadSemanticCatalog(), allSelectableRoutes, dashboards).filter((entry) => entry.source.kind === 'mongodb')}
+            onUse={useSourceInChat}
+          />
+        )}
+        {tab === 'routes' && !mongoOpen && (
           <RoutesPanel
             routes={routes}
             customRoutes={customRoutes}
@@ -898,11 +977,22 @@ export function StudioPage() {
         open={chatbotOpen}
         requestedMode={chatbotRequestedMode}
         onOpenChange={setChatbotOpen}
-        onConsumeMode={() => setChatbotRequestedMode(null)}
+        requestedSource={requestedSource}
+        onNewSource={(id) => {
+          setReturnToChat({ tab, id });
+          setChatbotOpen(false);
+          setMongoOpen(true);
+          setTab('routes');
+        }}
+        onConsumeMode={() => {
+          setRequestedSource(null);
+          setChatbotRequestedMode(null);
+        }}
         dashboards={dashboards}
         activeDashboardId={activeDashboardId}
         routes={allSelectableRoutes}
         currentTab={tab}
+        onOpenDashboard={openDashboard}
         onCreateDashboard={handleCreateCustomDashboard}
         onAddWidgetToDashboard={(widget) =>
           insertWidgetIntoTargetDashboard(widget, { navigate: true })

@@ -119,5 +119,30 @@ pub fn builtin_themes() -> Vec<StaticTheme> {
                 gauge_pointer: None,
             },
         },
+        StaticTheme {
+            id: "dracula",
+            name: "Dracula",
+            tokens: ThemeTokens {
+                background: "#282A36".into(),
+                text_color: "#F8F8F2".into(),
+                muted_text_color: "#A6B2D6".into(),
+                grid_line_color: "#44475A".into(),
+                axis_line_color: "#6272A4".into(),
+                tooltip_background: "#21222C".into(),
+                tooltip_border: "#6272A4".into(),
+                palette: vec![
+                    "#BD93F9".into(),
+                    "#50FA7B".into(),
+                    "#FF79C6".into(),
+                    "#8BE9FD".into(),
+                    "#FFB86C".into(),
+                    "#F1FA8C".into(),
+                    "#FF5555".into(),
+                    "#6272A4".into(),
+                ],
+                font_family: "Inter, system-ui, -apple-system, sans-serif".into(),
+                gauge_pointer: None,
+            },
+        },
     ]
 }

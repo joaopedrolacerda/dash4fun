@@ -4,7 +4,7 @@ import type { WidgetSource } from './DataSourceHelpers';
 
 export interface SemanticField {
   name: string;
-  kind: 'dimension' | 'metric';
+  kind: 'dimension' | 'metric' | 'array';
   aliases?: string[];
 }
 
@@ -60,15 +60,17 @@ export function saveSemanticCatalog(entries: SemanticSourceEntry[]): void {
   }
 }
 
-export function upsertSemanticSourceFromInspect(params: {
+type Inspection = {
   label: string;
   source: WidgetSource;
   stringFields: string[];
   numericFields: string[];
+  arrayFields?: string[];
   aliasesByField?: Record<string, string[]>;
   defaultLimit?: number;
-}): SemanticSourceEntry[] {
-  const existing = loadSemanticCatalog();
+};
+
+export function buildInspectedEntry(params: Inspection, existing: SemanticSourceEntry[] = []): SemanticSourceEntry {
   const id = buildSourceKey(params.source, params.label);
   const prev = existing.find((e) => e.id === id);
 
@@ -106,6 +108,12 @@ export function upsertSemanticSourceFromInspect(params: {
     });
   }
 
+  for (const name of params.arrayFields ?? []) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    fields.push({ name, kind: 'array', aliases: params.aliasesByField?.[name] ?? prevAliases.get(name) });
+  }
+
   // Strip transient secret headers from HTTP sources before saving to catalog
   let sanitizedSource: WidgetSource = params.source;
   if (params.source.kind === 'http' && params.source.authHeader) {
@@ -123,7 +131,13 @@ export function upsertSemanticSourceFromInspect(params: {
     updatedAt: new Date().toISOString(),
   };
 
-  const next = [entry, ...existing.filter((e) => e.id !== id)];
+  return entry;
+}
+
+export function upsertSemanticSourceFromInspect(params: Inspection): SemanticSourceEntry[] {
+  const existing = loadSemanticCatalog();
+  const entry = buildInspectedEntry(params, existing);
+  const next = [entry, ...existing.filter((e) => e.id !== entry.id)];
   saveSemanticCatalog(next);
   return next;
 }

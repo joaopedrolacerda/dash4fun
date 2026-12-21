@@ -24,6 +24,7 @@ export interface SelectableRoute {
   authMode: string;
   origin: 'backend' | 'custom';
   customSource?: WidgetSource;
+  allowedTypes?: string[];
 }
 
 const STORAGE_KEY = 't2c_custom_routes_v1';
@@ -64,6 +65,7 @@ export function mergeRoutes(
     description: r.description,
     sourceType: r.source_type,
     defaultChart: r.default_chart,
+    allowedTypes: r.allowed_types,
     theme: r.theme,
     format: r.format,
     authMode: r.auth_mode,

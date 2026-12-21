@@ -28,7 +28,7 @@ async fn test_health_types_and_routes() {
     let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["status"], "ok");
-    assert_eq!(v["charts_registered"], 34);
+    assert_eq!(v["charts_registered"], 35);
 
     let res = app
         .clone()
@@ -37,7 +37,7 @@ async fn test_health_types_and_routes() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v: Value = serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(v["count"], 34);
+    assert_eq!(v["count"], 35);
 
     let res = app
         .oneshot(Request::get("/api/routes").body(Body::empty()).unwrap())
@@ -307,4 +307,60 @@ async fn test_secrets_status_and_http_ssrf_blocked() {
         .await
         .unwrap();
     assert_eq!(ssrf_res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn parse_auto_compatible_is_opt_in() {
+    for auto in [false, true] {
+        let mut payload = json!({"text": "A: 10\nB: 5\nC: 3", "chart_type": "scatter"});
+        if auto {
+            payload["auto_compatible"] = json!(true);
+        }
+        let response = test_app().oneshot(
+            Request::post("/api/parse")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        ).await.unwrap();
+        if !auto {
+            assert!(response.status().is_client_error());
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let spec: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(spec["data"]["shape"], "series");
+        assert_eq!(spec["chart_type"], spec["compatible_charts"][0]);
+        assert_ne!(spec["chart_type"], "scatter");
+    }
+}
+
+#[tokio::test]
+async fn preview_reuses_series_and_rejects_mismatched_rows() {
+    let mut data = json!({
+        "shape":"series", "labels":["DONE","OPEN"], "x_axis_kind":"category",
+        "series":[{"name":"Documentos","values":[1,2]}]
+    });
+    for valid in [true, false] {
+        if !valid {
+            data["labels"] = json!(["DONE"]);
+        }
+        let payload = json!({"data":data, "chart_type":"bar"});
+        let response = test_app().oneshot(
+            Request::post("/api/preview-series")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        ).await.unwrap();
+        if !valid {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let spec: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(spec["chart_type"], "bar");
+        assert_eq!(spec["data"]["labels"], data["labels"]);
+        assert_eq!(spec["data"]["series"][0]["values"], json!([1.0,2.0]));
+    }
 }

@@ -1,0 +1,14 @@
+{
+  "name": "dash4fun",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "node scripts/dev.mjs",
+    "dev:back": "node scripts/dev.mjs --back",
+    "dev:front": "node scripts/dev.mjs --front",
+    "build:front": "npm --prefix frontend run build",
+    "typecheck": "npm --prefix frontend run typecheck",
+    "test:front": "node --experimental-strip-types --test frontend/src/components/__tests__/NlDashParser.test.ts"
+  }
+}

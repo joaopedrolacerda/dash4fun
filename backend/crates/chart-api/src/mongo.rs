@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chart_core::CoreError;
+use chart_core::{AxisKind, CanonicalData, CoreError, DataSeries, SeriesData};
 use futures_util::TryStreamExt;
 use mongodb::bson::{self, doc, Bson, Document};
 use mongodb::options::ClientOptions;
@@ -47,7 +47,21 @@ pub struct MongoQueryParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MongoField {
+    pub path: String,
+    pub kind: String,
+    pub present: usize,
+    pub example: String,
+    /// Distinct text values seen in the sample, most frequent first, for chat filters.
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+const MAX_FIELD_VALUES: usize = 12;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MongoInspectResult {
+    pub fields: Vec<MongoField>,
     pub item_count: usize,
     pub string_fields: Vec<String>,
     pub numeric_fields: Vec<String>,
@@ -254,7 +268,26 @@ pub async fn list_databases_and_collections(
     })
 }
 
+const MONGO_QUERY_LIMIT: Duration = Duration::from_secs(30);
+
 pub async fn execute_mongo_docs(
+    cache: &RwLock<HashMap<String, Client>>,
+    secrets: &SecretResolver,
+    allow_direct: bool,
+    params: &MongoQueryParams,
+) -> Result<Vec<Value>, CoreError> {
+    // Also bound connection setup and cursor reads if the server stops responding.
+    tokio::time::timeout(
+        Duration::from_secs(40),
+        read_mongo_docs(cache, secrets, allow_direct, params),
+    )
+    .await
+    .map_err(|_| CoreError::InvalidData(
+        "O MongoDB não respondeu em 40 s. Verifique a conexão ou reduza a consulta.".into(),
+    ))?
+}
+
+async fn read_mongo_docs(
     cache: &RwLock<HashMap<String, Client>>,
     secrets: &SecretResolver,
     allow_direct: bool,
@@ -286,7 +319,7 @@ pub async fn execute_mongo_docs(
             let filter_doc = json_object_to_bson_doc(&filter_val, "filter")?;
             let limit = params.limit.unwrap_or(DEFAULT_FIND_LIMIT).clamp(1, MAX_LIMIT);
 
-            let mut action = coll.find(filter_doc).limit(limit);
+            let mut action = coll.find(filter_doc).limit(limit).max_time(MONGO_QUERY_LIMIT);
             if let Some(ref sort_val) = params.sort {
                 if !sort_val.is_null() {
                     let sort_doc = json_object_to_bson_doc(sort_val, "sort")?;
@@ -326,7 +359,10 @@ pub async fn execute_mongo_docs(
                 pipeline_docs.push(doc! { "$limit": limit });
             }
 
-            let mut cursor = coll.aggregate(pipeline_docs).await.map_err(|e| {
+            let mut cursor = coll.aggregate(pipeline_docs).max_time(MONGO_QUERY_LIMIT).await.map_err(|e| {
+                if matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(err) if err.code == 50) {
+                    return CoreError::InvalidData("A agregação ultrapassou 30 s. Adicione um filtro antes de calcular o total.".into());
+                }
                 CoreError::InvalidData(format!(
                     "Erro ao executar aggregate em '{db_name}.{col_name}': {e}"
                 ))
@@ -391,59 +427,237 @@ pub fn get_json_by_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
+fn collect_fields(
+    doc: &Value,
+    prefix: &str,
+    fields: &mut std::collections::BTreeMap<String, MongoField>,
+    values: &mut HashMap<String, HashMap<String, usize>>,
+) {
+    let Some(obj) = doc.as_object() else { return };
+    for (key, value) in obj {
+        // Dot paths and comma-separated measures cannot address these literal keys.
+        if key.is_empty() || key.trim() != key || key.contains(['.', ',']) {
+            continue;
+        }
+        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+        let (kind, example) = match value {
+            Value::Object(_) => {
+                collect_fields(value, &path, fields, values);
+                continue;
+            }
+            Value::Number(n) => ("number", n.to_string()),
+            Value::Bool(b) => ("boolean", b.to_string()),
+            Value::String(s) if !s.trim().is_empty() => {
+                let numeric = s.trim().parse::<f64>().is_ok_and(f64::is_finite);
+                (if numeric { "number" } else { "text" }, s.trim().chars().take(64).collect())
+            }
+            Value::Array(a) => ("array", match a.len() {
+                1 => "1 item".to_string(),
+                n => format!("{n} itens"),
+            }),
+            _ => continue,
+        };
+        let profile = fields.entry(path.clone()).or_insert_with(|| {
+            let sensitive = is_sensitive(&path);
+            MongoField {
+                path,
+                kind: kind.to_owned(),
+                present: 0,
+                example: if sensitive { "••••".into() } else { example },
+                values: Vec::new(),
+            }
+        });
+        if let Value::String(text) = value {
+            let text = text.trim();
+            if kind == "text" && profile.example != "••••" && text.chars().count() <= 64 {
+                *values.entry(profile.path.clone()).or_default().entry(text.to_owned()).or_insert(0) += 1;
+            }
+        }
+        profile.present += 1;
+        if profile.kind != kind {
+            profile.kind = "mixed".into();
+        }
+    }
+}
+
+fn is_sensitive(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    ["password", "senha", "secret", "token", "apikey", "api_key", "credential", "authorization",
+        "private_key", "cookie", "passwd"].iter().any(|k| lower.contains(k))
+}
+
+const VALUES_SAMPLE: i64 = 300;
+const INDEXED_VALUES: usize = 50;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MongoValuesParams {
+    #[serde(default)]
+    pub uri_env: Option<String>,
+    #[serde(default)]
+    pub uri: Option<String>,
+    pub database: String,
+    pub collection: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MongoFieldValues {
+    pub field: String,
+    pub values: Vec<String>,
+    /// `index`: every value, read from an index. `sample`: random documents across the collection.
+    pub source: &'static str,
+    /// False when an indexed field has more values than were returned.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MongoValuesResult {
+    pub fields: Vec<MongoFieldValues>,
+    pub sampled: usize,
+}
+
+/// Values for chat filters. Indexed fields are read from the index (all values, no document
+/// fetch); the rest come from one `$sample` spread over the whole collection.
+pub async fn field_values(
+    cache: &RwLock<HashMap<String, Client>>,
+    secrets: &SecretResolver,
+    allow_direct: bool,
+    params: &MongoValuesParams,
+) -> Result<MongoValuesResult, CoreError> {
+    tokio::time::timeout(Duration::from_secs(25), read_field_values(cache, secrets, allow_direct, params))
+        .await
+        .map_err(|_| CoreError::InvalidData("O MongoDB não devolveu os valores em 25 s.".into()))?
+}
+
+async fn read_field_values(
+    cache: &RwLock<HashMap<String, Client>>,
+    secrets: &SecretResolver,
+    allow_direct: bool,
+    params: &MongoValuesParams,
+) -> Result<MongoValuesResult, CoreError> {
+    let fields: Vec<&str> = params.fields.iter().map(|f| f.trim())
+        .filter(|f| !is_sensitive(f)).collect();
+    if fields.is_empty() || fields.len() > 20
+        || fields.iter().any(|f| f.split('.').any(|part| part.is_empty() || part.starts_with('$'))) {
+        return Err(CoreError::InvalidData("Informe de 1 a 20 caminhos de campo válidos.".into()));
+    }
+    let (key, uri) = resolve_mongo_uri(
+        secrets, params.uri_env.as_deref(), params.uri.as_deref(), allow_direct).await?;
+    let client = get_or_create_client(cache, &key, &uri).await?;
+    let coll = client.database(params.database.trim()).collection::<Document>(params.collection.trim());
+    let fail = |e: mongodb::error::Error| CoreError::InvalidData(format!("Erro ao ler valores do MongoDB: {e}"));
+
+    let mut leading = std::collections::HashSet::new();
+    let mut indexes = coll.list_indexes().await.map_err(fail)?;
+    while let Some(index) = indexes.try_next().await.map_err(fail)? {
+        if let Some((first, _)) = index.keys.iter().next() {
+            leading.insert(first.clone());
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut sampled_fields = Vec::new();
+    for field in fields {
+        if !leading.contains(field) {
+            sampled_fields.push(field);
+            continue;
+        }
+        // $sort + $group on the leading index key runs as a DISTINCT_SCAN.
+        let pipeline = vec![
+            doc! { "$sort": { field: 1 } },
+            doc! { "$group": { "_id": format!("${field}") } },
+            doc! { "$limit": (INDEXED_VALUES + 1) as i64 },
+        ];
+        let mut cursor = coll.aggregate(pipeline).max_time(Duration::from_secs(10)).await.map_err(fail)?;
+        let mut values = Vec::new();
+        while let Some(row) = cursor.try_next().await.map_err(fail)? {
+            if let Ok(text) = row.get_str("_id") {
+                let text = text.trim();
+                if !text.is_empty() && text.chars().count() <= 64 {
+                    values.push(text.to_owned());
+                }
+            }
+        }
+        let complete = values.len() <= INDEXED_VALUES;
+        values.truncate(INDEXED_VALUES);
+        out.push(MongoFieldValues { field: field.to_owned(), values, source: "index", complete });
+    }
+
+    let mut sampled = 0;
+    if !sampled_fields.is_empty() {
+        let mut projection = Document::new();
+        for field in &sampled_fields {
+            projection.insert(*field, 1);
+        }
+        let pipeline = vec![doc! { "$sample": { "size": VALUES_SAMPLE } }, doc! { "$project": projection }];
+        let mut cursor = coll.aggregate(pipeline).max_time(Duration::from_secs(20)).await.map_err(fail)?;
+        let mut counts: HashMap<&str, HashMap<String, usize>> = HashMap::new();
+        while let Some(row) = cursor.try_next().await.map_err(fail)? {
+            sampled += 1;
+            let json = bson_to_clean_json(&Bson::Document(row));
+            for field in &sampled_fields {
+                if let Some(Value::String(text)) = get_json_by_path(&json, field) {
+                    let text = text.trim();
+                    if !text.is_empty() && text.chars().count() <= 64 {
+                        *counts.entry(field).or_default().entry(text.to_owned()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        for field in sampled_fields {
+            let mut ranked: Vec<_> = counts.remove(field).unwrap_or_default().into_iter().collect();
+            ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            out.push(MongoFieldValues {
+                field: field.to_owned(),
+                values: ranked.into_iter().take(MAX_FIELD_VALUES).map(|(v, _)| v).collect(),
+                source: "sample",
+                complete: false,
+            });
+        }
+    }
+    Ok(MongoValuesResult { fields: out, sampled })
+}
+
 pub fn inspect_mongo_docs(docs: &[Value]) -> Result<MongoInspectResult, CoreError> {
     if docs.is_empty() {
         return Err(CoreError::InvalidData(
             "A consulta MongoDB retornou 0 documentos.".to_string(),
         ));
     }
-    let Some(sample_obj) = docs[0].as_object() else {
-        return Err(CoreError::InvalidData(
-            "Os documentos retornados não são objetos JSON válidos.".to_string(),
-        ));
-    };
-
+    let mut profiles = std::collections::BTreeMap::new();
+    let mut seen = HashMap::new();
+    for doc in docs {
+        collect_fields(doc, "", &mut profiles, &mut seen);
+    }
+    let fields: Vec<_> = profiles.into_values().map(|mut field| {
+        let mut counts: Vec<_> = seen.remove(&field.path).unwrap_or_default().into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        field.values = counts.into_iter().take(MAX_FIELD_VALUES).map(|(value, _)| value).collect();
+        field
+    }).collect();
     let mut string_fields = Vec::new();
     let mut numeric_fields = Vec::new();
-
-    let mut classify = |key: String, val: &Value| match val {
-        Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => numeric_fields.push(key),
-        Value::String(s) => {
-            let t = s.trim();
-            if !t.is_empty() && t.parse::<f64>().is_ok_and(f64::is_finite) {
-                numeric_fields.push(key);
-            } else if !t.is_empty() {
-                string_fields.push(key);
-            }
-        }
-        _ => {}
-    };
-
-    for (k, v) in sample_obj {
-        if let Some(nested) = v.as_object() {
-            for (nk, nv) in nested {
-                classify(format!("{k}.{nk}"), nv);
-            }
-        } else {
-            classify(k.clone(), v);
+    for field in &fields {
+        match field.kind.as_str() {
+            "number" => numeric_fields.push(field.path.clone()),
+            "text" | "boolean" => string_fields.push(field.path.clone()),
+            _ => {}
         }
     }
-
-    let suggested_label_field = string_fields
-        .iter()
+    let suggested_label_field = string_fields.iter()
         .find(|k| k.as_str() != "_id")
         .or_else(|| string_fields.first())
+        .or_else(|| numeric_fields.first())
         .cloned()
-        .or_else(|| sample_obj.keys().next().cloned())
-        .unwrap_or_else(|| "_id".to_string());
-
-    let suggested_value_fields = numeric_fields
-        .first()
-        .cloned()
-        .map(|f| vec![f])
-        .unwrap_or_else(|| vec!["value".to_string()]);
+        .unwrap_or_default();
+    let suggested_value_fields = numeric_fields.iter()
+        .find(|k| **k != suggested_label_field)
+        .or_else(|| numeric_fields.first())
+        .or_else(|| string_fields.iter().find(|k| k.as_str() != "_id"))
+        .cloned().into_iter().collect();
 
     Ok(MongoInspectResult {
+        fields,
         item_count: docs.len(),
         string_fields,
         numeric_fields,
@@ -527,9 +741,102 @@ pub fn docs_to_dsl(
     Ok(lines.join("\n"))
 }
 
+/// A single categorical field represents frequencies in the returned sample.
+pub fn category_counts(docs: &[Value], field: &str) -> Option<CanonicalData> {
+    let mut counts = std::collections::BTreeMap::new();
+    for doc in docs {
+        let label = match get_json_by_path(doc, field) {
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                let value = s.trim();
+                if value.parse::<f64>().is_ok() || chart_core::parse_localized_number(value).is_some() {
+                    return None;
+                }
+                value.to_owned()
+            }
+            Some(Value::Bool(b)) => b.to_string(),
+            None | Some(Value::Null | Value::String(_)) => continue,
+            _ => return None,
+        };
+        *counts.entry(label).or_insert(0usize) += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let (labels, values) = counts.into_iter()
+        .map(|(label, n)| (label, Some(n as f64)))
+        .unzip();
+    Some(CanonicalData::Series(SeriesData {
+        labels,
+        series: vec![DataSeries { name: "Documentos".into(), values }],
+        unit: None,
+        x_axis_kind: AxisKind::Category,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspects_department_lists_and_counts_expanded_items() {
+        let list = json!({"data":{"departments":[{"name":"Compras"}]}});
+        let info = inspect_mongo_docs(&[list]).unwrap();
+        assert_eq!(info.fields[0].example, "1 item");
+        let rows = [
+            json!({"data":{"departments":{"name":"Compras"}}}),
+            json!({"data":{"departments":{"name":"TI"}}}),
+            json!({"data":{"departments":{"name":"TI"}}}),
+        ];
+        let path = "data.departments.name";
+        assert_eq!(inspect_mongo_docs(&rows).unwrap().string_fields, [path]);
+        let Some(CanonicalData::Series(series)) = category_counts(&rows, path) else {
+            panic!("expected counts");
+        };
+        assert_eq!(series.labels, ["Compras", "TI"]);
+        assert_eq!(series.series[0].values, [Some(1.0), Some(2.0)]);
+        let texts = [json!({"data":{"departments":"TI"}})];
+        assert!(category_counts(&texts, "data.departments").is_some());
+    }
+
+    #[test]
+    fn detects_sparse_nested_fields_across_the_sample() {
+        let docs = vec![
+            json!({"a":null,"n":1,"mixed":"ok","token":"secret","tags":["x"]}),
+            json!({"a":{"b":{"state":"OPEN"}},"n":"2","mixed":2,"enabled":false}),
+        ];
+        let info = inspect_mongo_docs(&docs).unwrap();
+        let field = |path: &str| info.fields.iter().find(|f| f.path == path).unwrap();
+        assert_eq!(field("a.b.state").example, "OPEN");
+        assert_eq!(field("a.b.state").present, 1);
+        assert_eq!(field("n").present, 2);
+        assert_eq!(field("n").kind, "number");
+        assert_eq!(field("enabled").kind, "boolean");
+        assert_eq!(field("mixed").kind, "mixed");
+        assert_eq!(field("tags").kind, "array");
+        assert_eq!(field("token").example, "••••");
+        assert!(field("token").values.is_empty());
+        assert_eq!(field("a.b.state").values, ["OPEN"]);
+        assert!(field("n").values.is_empty());
+        assert_eq!(info.suggested_value_fields, ["n"]);
+    }
+
+    #[test]
+    fn counts_text_states_but_preserves_numeric_metrics() {
+        let docs = vec![
+            json!({"data":{"eventState":"OPEN"}, "n":1}),
+            json!({"data":{"eventState":"DONE"}, "n":2}),
+            json!({"data":{"eventState":"OPEN"}, "n":3}),
+            json!({}),
+        ];
+        let Some(CanonicalData::Series(data)) = category_counts(&docs, "data.eventState") else {
+            panic!("expected category counts");
+        };
+        assert_eq!(data.labels, ["DONE", "OPEN"]);
+        assert_eq!(data.series[0].values, [Some(1.0), Some(2.0)]);
+        assert!(category_counts(&docs, "n").is_none());
+        assert!(category_counts(&[json!({"n":"42"})], "n").is_none());
+        assert!(category_counts(&docs, "missing").is_none());
+    }
 
     #[test]
     fn blocks_write_and_js_operators_at_any_depth() {

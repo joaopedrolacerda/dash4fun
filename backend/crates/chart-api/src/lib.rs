@@ -24,6 +24,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(handlers::health))
         .route("/api/types", get(handlers::list_types))
         .route("/api/routes", get(handlers::list_routes))
+        .route("/api/preview-series", post(handlers::preview_series))
         .route("/api/parse", post(handlers::parse_text))
         .route("/api/parse-dashboard", post(handlers::parse_dashboard))
         .route("/api/render", post(handlers::render_chart))
@@ -40,6 +41,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(handlers::mongo_collections),
         )
         .route("/api/sources/mongodb/inspect", post(handlers::mongo_inspect))
+        .route("/api/sources/mongodb/values", post(handlers::mongo_values))
         .route("/api/sources/mongodb/query", post(handlers::mongo_query))
         .route("/embed/{route_id}", get(handlers::embed_iframe_page))
         .route(

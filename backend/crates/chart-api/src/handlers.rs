@@ -46,6 +46,8 @@ pub struct RenderQuery {
 pub struct ParseBody {
     pub text: String,
     pub chart_type: Option<String>,
+    #[serde(default)]
+    pub auto_compatible: bool,
     pub theme: Option<String>,
     pub title: Option<String>,
     pub unit: Option<String>,
@@ -172,6 +174,8 @@ pub struct MongoQueryRequest {
     #[serde(default)]
     pub chart_type: Option<String>,
     #[serde(default)]
+    pub auto_compatible: bool,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
@@ -219,6 +223,8 @@ pub struct HttpProxyQueryRequest {
     pub auth_scheme: Option<String>,
     #[serde(default)]
     pub chart_type: Option<String>,
+    #[serde(default)]
+    pub auto_compatible: bool,
     #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
@@ -305,6 +311,7 @@ pub async fn http_source_query(
     };
 
     let opts = GenerateOptions {
+        auto_compatible: req.auto_compatible,
         chart_type: req.chart_type,
         theme: req.theme,
         title: req.title,
@@ -373,11 +380,25 @@ pub async fn mongo_inspect(
     }
 }
 
+pub async fn mongo_values(
+    State(state): State<Arc<AppState>>,
+    Json(params): Json<mongo::MongoValuesParams>,
+) -> Response {
+    let allow_direct = mongo::allow_direct_uri(state.config.embed.allow_dev_secret);
+    match mongo::field_values(&state.mongo_clients, &state.secrets, allow_direct, &params).await {
+        Ok(values) => (StatusCode::OK, Json(values)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
 pub async fn mongo_query(
     State(state): State<Arc<AppState>>,
     Json(req): Json<MongoQueryRequest>,
 ) -> Response {
     let allow_direct = mongo::allow_direct_uri(state.config.embed.allow_dev_secret);
+    let expanded = req.pipeline.as_ref().is_some_and(|stages| {
+        stages.iter().any(|stage| stage.get("$unwind").is_some())
+    });
     let params = MongoQueryParams {
         uri_env: req.uri_env,
         uri: req.uri,
@@ -402,17 +423,8 @@ pub async fn mongo_query(
         Err(e) => return core_error_response(e),
     };
 
-    let dsl = match mongo::docs_to_dsl(
-        &docs,
-        &req.label_field,
-        &req.value_fields,
-        req.title.as_deref(),
-    ) {
-        Ok(text) => text,
-        Err(e) => return core_error_response(e),
-    };
-
-    let opts = GenerateOptions {
+    let mut opts = GenerateOptions {
+        auto_compatible: req.auto_compatible,
         chart_type: req.chart_type,
         theme: req.theme,
         title: req.title,
@@ -424,8 +436,75 @@ pub async fn mongo_query(
         transforms: req.transforms,
     };
 
+    if opts.auto_compatible {
+        if let [field] = req.value_fields.as_slice() {
+            if let Some(mut data) = mongo::category_counts(&docs, field.trim()) {
+                let unit = if expanded { "itens" } else { "documentos" };
+                if expanded {
+                    if let chart_core::CanonicalData::Series(series) = &mut data {
+                        series.series[0].name = "Itens".into();
+                    }
+                }
+                let summary = format!("Contagem por {field} na amostra de {} {unit}", docs.len());
+                opts.title.get_or_insert_with(|| summary.clone());
+                return match state.engine.generate_from_data(data, "mongo_categories", &opts) {
+                    Ok(mut spec) => {
+                        spec.diagnostics.warnings.push(summary);
+                        (StatusCode::OK, Json(spec)).into_response()
+                    }
+                    Err(e) => core_error_response(e),
+                };
+            }
+        }
+    }
+
+    let dsl = match mongo::docs_to_dsl(
+        &docs,
+        &req.label_field,
+        &req.value_fields,
+        opts.title.as_deref(),
+    ) {
+        Ok(text) => text,
+        Err(e) => return core_error_response(e),
+    };
+
     match state.engine.generate_from_text(&dsl, &opts) {
         Ok(spec) => (StatusCode::OK, Json(spec)).into_response(),
+        Err(e) => core_error_response(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SeriesPreview {
+    data: chart_core::SeriesData,
+    chart_type: String,
+    title: Option<String>,
+    theme: Option<String>,
+    style: Option<StyleOverride>,
+}
+
+/// Reuse the rendered snapshot without re-querying a connector or repeating transforms.
+pub async fn preview_series(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SeriesPreview>,
+) -> Response {
+    let rows = req.data.labels.len();
+    if rows == 0 || req.data.series.is_empty()
+        || req.data.series.iter().any(|s| s.values.len() != rows)
+    {
+        return json_error(StatusCode::BAD_REQUEST, "Série com dimensões inválidas");
+    }
+    let opts = GenerateOptions {
+        chart_type: Some(req.chart_type),
+        title: req.title,
+        theme: req.theme,
+        style: req.style,
+        max_points: Some(rows),
+        ..Default::default()
+    };
+    let data = chart_core::CanonicalData::Series(req.data);
+    match state.engine.generate_from_data(data, "preview", &opts) {
+        Ok(spec) => Json(spec).into_response(),
         Err(e) => core_error_response(e),
     }
 }
@@ -838,6 +917,7 @@ pub async fn execute_route(
 
     // 6. Executa o motor determinístico
     let opts = GenerateOptions {
+        auto_compatible: false,
         chart_type,
         theme,
         title: effective_params.get("title").cloned(),
@@ -945,6 +1025,7 @@ fn extract_text_and_options(
         Ok((
             parsed.text,
             GenerateOptions {
+                auto_compatible: parsed.auto_compatible,
                 chart_type: query.chart.clone().or(parsed.chart_type),
                 theme: query.theme.clone().or(parsed.theme),
                 title: query.title.clone().or(parsed.title),
@@ -962,6 +1043,7 @@ fn extract_text_and_options(
         Ok((
             text,
             GenerateOptions {
+                auto_compatible: false,
                 chart_type: query.chart.clone(),
                 theme: query.theme.clone(),
                 title: query.title.clone(),

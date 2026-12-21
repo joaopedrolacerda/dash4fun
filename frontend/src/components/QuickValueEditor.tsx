@@ -22,7 +22,9 @@ interface QuickValueEditorProps {
   onSwitchToText: () => void;
 }
 
-function buildHeaderLines(spec: ChartSpec | null, fallbackKeyword?: string): string[] {
+type EditorModel = Pick<ChartSpec, 'chart_type' | 'title' | 'data'>;
+
+function buildHeaderLines(spec: EditorModel | null, fallbackKeyword?: string): string[] {
   const lines: string[] = [];
   const keyword = spec?.chart_type ?? fallbackKeyword;
   if (spec?.title && keyword) {
@@ -35,11 +37,12 @@ function buildHeaderLines(spec: ChartSpec | null, fallbackKeyword?: string): str
   return lines;
 }
 
-export function serializeSeries(spec: ChartSpec, data: SeriesData): string {
+export function serializeSeries(spec: EditorModel, data: SeriesData): string {
   const lines = buildHeaderLines(spec);
   if (data.unit) lines.push(`@unit ${data.unit}`);
-  if (data.series.length > 1) {
-    lines.push(`series: ${data.series.map((s) => s.name).join(', ')}`);
+  if (data.series.length > 1 || data.series[0]?.name !== (spec.title || 'Valor')) {
+    const names = data.series.map((s, i) => s.name.trim() || `Série ${i + 1}`);
+    lines.push(`series: ${names.join(', ')}`);
   }
   const sep = data.series.length > 1 ? ' | ' : ', ';
   data.labels.forEach((lbl, rowIdx) => {
@@ -47,12 +50,12 @@ export function serializeSeries(spec: ChartSpec, data: SeriesData): string {
       const v = s.values[rowIdx];
       return v === null || v === undefined ? '0' : String(v);
     });
-    lines.push(`${lbl}: ${vals.join(sep)}`);
+    lines.push(`${lbl.trim() || `Item ${rowIdx + 1}`}: ${vals.join(sep)}`);
   });
   return lines.join('\n');
 }
 
-export function serializeFlow(spec: ChartSpec, data: FlowData): string {
+export function serializeFlow(spec: EditorModel, data: FlowData): string {
   const lines = buildHeaderLines(spec, 'sankey');
   if (data.unit) lines.push(`@unit ${data.unit}`);
   data.links.forEach((l) => {
@@ -61,7 +64,7 @@ export function serializeFlow(spec: ChartSpec, data: FlowData): string {
   return lines.join('\n');
 }
 
-export function serializeMetric(spec: ChartSpec, data: MetricData): string {
+export function serializeMetric(spec: EditorModel, data: MetricData): string {
   const lines = buildHeaderLines(spec, 'bullet');
   data.items.forEach((it) => {
     const u = it.unit ?? '';
@@ -72,13 +75,40 @@ export function serializeMetric(spec: ChartSpec, data: MetricData): string {
 }
 
 export function QuickValueEditor({
-  spec,
+  spec: preview,
+  currentText,
   defaultShowJsonFields = true,
   jsonFieldMap,
   onChangeJsonFieldMap,
   onChangeText,
   onSwitchToText,
 }: QuickValueEditorProps) {
+  // Edits are synchronous. The chart preview can arrive late or be unavailable.
+  const [draft, setDraft] = useState<{ text: string; model: EditorModel } | null>(null);
+  const spec = draft?.text === currentText ? draft.model : preview;
+  const commit = (model: EditorModel) => {
+    const { data } = model;
+    let text: string;
+    switch (data.shape) {
+      case 'series': text = serializeSeries(model, data); break;
+      case 'metric': text = serializeMetric(model, data); break;
+      case 'flow': text = serializeFlow(model, data); break;
+      default: return;
+    }
+    setDraft({ text, model: { chart_type: model.chart_type, title: model.title, data } });
+    onChangeText(text);
+  };
+
+  const createTable = () => commit({
+    chart_type: 'bar',
+    data: {
+      shape: 'series',
+      x_axis_kind: 'category',
+      labels: ['Item 1', 'Item 2', 'Item 3'],
+      series: [{ name: 'Valor', values: [null, null, null] }],
+    },
+  });
+
   const [showJsonFields, setShowJsonFields] = useState(defaultShowJsonFields);
   const getJsonField = (key: string) => jsonFieldMap?.[key] ?? slugifyJsonField(key);
 
@@ -106,7 +136,7 @@ export function QuickValueEditor({
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          onClick={() => onChangeText('bar "Novo Gráfico"\nItem A: 40\nItem B: 65\nItem C: 30')}
+          onClick={createTable}
         >
           <Plus size={13} /> Criar Tabela Plug &amp; Play
         </button>
@@ -117,29 +147,31 @@ export function QuickValueEditor({
   if (spec.data.shape === 'series') {
     const data = spec.data;
 
+    const updateTable = (next: SeriesData) => commit({ ...spec, data: next });
+
     const updateLabel = (rowIdx: number, val: string) => {
       const oldLabel = data.labels[rowIdx];
       const labels = [...data.labels];
       labels[rowIdx] = val;
       migrateJsonField(oldLabel, val);
-      onChangeText(serializeSeries(spec, { ...data, labels }));
+      updateTable({ ...data, labels });
     };
 
     const updateValue = (rowIdx: number, serIdx: number, raw: string) => {
-      const num = raw.trim() === '' ? 0 : Number(raw);
+      const num = Number(raw);
       const series = data.series.map((s, si) => {
         if (si !== serIdx) return s;
         const values = [...s.values];
-        values[rowIdx] = Number.isFinite(num) ? num : 0;
+        values[rowIdx] = raw.trim() && Number.isFinite(num) ? num : null;
         return { ...s, values };
       });
-      onChangeText(serializeSeries(spec, { ...data, series }));
+      updateTable({ ...data, series });
     };
 
     const addRow = () => {
       const labels = [...data.labels, `Item ${data.labels.length + 1}`];
-      const series = data.series.map((s) => ({ ...s, values: [...s.values, 10] }));
-      onChangeText(serializeSeries(spec, { ...data, labels, series }));
+      const series = data.series.map((s) => ({ ...s, values: [...s.values, null] }));
+      updateTable({ ...data, labels, series });
     };
 
     const removeRow = (rowIdx: number) => {
@@ -149,7 +181,7 @@ export function QuickValueEditor({
         ...s,
         values: s.values.filter((_, i) => i !== rowIdx),
       }));
-      onChangeText(serializeSeries(spec, { ...data, labels, series }));
+      updateTable({ ...data, labels, series });
     };
 
     const addSeries = () => {
@@ -157,21 +189,21 @@ export function QuickValueEditor({
         ...data.series,
         {
           name: `Série ${data.series.length + 1}`,
-          values: data.labels.map(() => 0),
+          values: data.labels.map(() => null),
         },
       ];
-      onChangeText(serializeSeries(spec, { ...data, series }));
+      updateTable({ ...data, series });
     };
 
     const updateSeriesName = (serIdx: number, name: string) => {
       const series = data.series.map((s, si) => (si === serIdx ? { ...s, name } : s));
-      onChangeText(serializeSeries(spec, { ...data, series }));
+      updateTable({ ...data, series });
     };
 
     const removeSeries = (serIdx: number) => {
       if (data.series.length <= 1) return;
       const series = data.series.filter((_, si) => si !== serIdx);
-      onChangeText(serializeSeries(spec, { ...data, series }));
+      updateTable({ ...data, series });
     };
 
     return (
@@ -182,7 +214,7 @@ export function QuickValueEditor({
             value={spec.title ?? ''}
             placeholder="Título do gráfico..."
             onChange={(e) =>
-              onChangeText(serializeSeries({ ...spec, title: e.target.value || undefined }, data))
+              commit({ ...spec, title: e.target.value || undefined })
             }
           />
           <input
@@ -191,9 +223,7 @@ export function QuickValueEditor({
             placeholder="Unid."
             title="Unidade (ex: R$, %, kg)"
             onChange={(e) =>
-              onChangeText(
-                serializeSeries(spec, { ...data, unit: e.target.value.trim() || undefined }),
-              )
+              updateTable({ ...data, unit: e.target.value || undefined })
             }
           />
         </div>
@@ -253,7 +283,8 @@ export function QuickValueEditor({
                       <input
                         type="number"
                         step="any"
-                        value={s.values[rowIdx] ?? 0}
+                        value={s.values[rowIdx] ?? ''}
+                        placeholder="0"
                         onChange={(e) => updateValue(rowIdx, si, e.target.value)}
                       />
                     </td>
@@ -302,17 +333,15 @@ export function QuickValueEditor({
       patch: Partial<{ source: string; target: string; value: number }>,
     ) => {
       const links = data.links.map((l, i) => (i === idx ? { ...l, ...patch } : l));
-      onChangeText(serializeFlow(spec, { ...data, links }));
+      commit({ ...spec, data: { ...data, links } });
     };
     const addLink = () => {
       const links = [...data.links, { source: 'Origem', target: 'Destino', value: 50 }];
-      onChangeText(serializeFlow(spec, { ...data, links }));
+      commit({ ...spec, data: { ...data, links } });
     };
     const removeLink = (idx: number) => {
       if (data.links.length <= 1) return;
-      onChangeText(
-        serializeFlow(spec, { ...data, links: data.links.filter((_, i) => i !== idx) }),
-      );
+      commit({ ...spec, data: { ...data, links: data.links.filter((_, i) => i !== idx) } });
     };
 
     return (
@@ -401,9 +430,7 @@ export function QuickValueEditor({
     if (!item) return null;
 
     const patchItem = (patch: Partial<typeof item>) => {
-      onChangeText(
-        serializeMetric(spec, { ...data, items: [{ ...item, ...patch }, ...data.items.slice(1)] }),
-      );
+      commit({ ...spec, data: { ...data, items: [{ ...item, ...patch }, ...data.items.slice(1)] } });
     };
 
     return (

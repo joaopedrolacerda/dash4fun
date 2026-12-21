@@ -109,6 +109,7 @@ impl ChartEngine {
         let mut merged_transforms = ctx.transform_hints;
         merged_transforms.extend(options.transforms.clone());
         let effective_options = GenerateOptions {
+            auto_compatible: options.auto_compatible,
             chart_type: options.chart_type.clone().or(ctx.chart_hint),
             theme: options.theme.clone().or(ctx.theme_hint),
             title: options.title.clone().or(parsed.title).or(ctx.title),
@@ -183,6 +184,7 @@ impl ChartEngine {
         let original_points = data.point_count();
         let max_points = options.max_points.unwrap_or(DEFAULT_MAX_POINTS);
         let mut downsampled = false;
+        let mut original_total = None;
 
         // Pipeline de Tratamento -> Ordenação -> Top-N opcional -> downsampling LTTB automático
         if let CanonicalData::Series(ref mut series_data) = data {
@@ -201,6 +203,9 @@ impl ChartEngine {
                 }
             }
             if series_data.labels.len() > max_points {
+                if let [measure] = series_data.series.as_slice() {
+                    original_total = Some(measure.values.iter().flatten().sum());
+                }
                 let (reduced, did_downsample) = downsample_series(series_data, max_points);
                 if did_downsample {
                     *series_data = reduced;
@@ -223,26 +228,28 @@ impl ChartEngine {
             .collect();
 
         // Seleciona o gráfico solicitado (validando compatibilidade) ou o melhor inferido
-        let selected_id = if let Some(req_id) = options.chart_type.as_deref() {
-            let idx = self
-                .chart_index
-                .get(req_id)
-                .ok_or_else(|| CoreError::UnknownChartType(req_id.to_string()))?;
-            if !self.charts[*idx].can_render(&data) {
-                return Err(CoreError::IncompatibleChart {
-                    chart_id: req_id.to_string(),
-                    shape: data.kind().as_str().to_string(),
-                });
+        let requested = options.chart_type.as_deref();
+        if let Some(id) = requested {
+            if !self.chart_index.contains_key(id) {
+                return Err(CoreError::UnknownChartType(id.to_string()));
             }
-            req_id.to_string()
-        } else {
-            recommendations
-                .first()
-                .map(|r| r.chart_id.clone())
-                .ok_or_else(|| CoreError::IncompatibleChart {
-                    chart_id: "auto".to_string(),
-                    shape: data.kind().as_str().to_string(),
-                })?
+        }
+        let selected_id = match requested {
+            Some(id) if compatible_charts.iter().any(|c| c == id) => id.to_string(),
+            _ => {
+                let best = compatible_charts.first()
+                    .filter(|_| requested.is_none() || options.auto_compatible)
+                    .ok_or_else(|| CoreError::IncompatibleChart {
+                        chart_id: requested.unwrap_or("auto").to_string(),
+                        shape: data.kind().as_str().to_string(),
+                    })?;
+                if let Some(id) = requested {
+                    warnings.push(format!(
+                        "O gráfico '{id}' é incompatível com estes dados. Selecionado '{best}'."
+                    ));
+                }
+                best.clone()
+            }
         };
 
         let chart_plugin = &self.charts[self.chart_index[&selected_id]];
@@ -271,6 +278,7 @@ impl ChartEngine {
             &ChartBuildInput {
                 title: options.title.as_deref(),
                 data: &data,
+                original_total,
             },
             &merged_theme,
         )?;

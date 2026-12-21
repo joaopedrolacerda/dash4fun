@@ -1,6 +1,6 @@
 # Dash4Fun
 
-> Motor determinístico de geração de gráficos (**100% sem IA**) com backend em **Rust** otimizado para grandes volumes de dados, arquitetura totalmente plugável, **34 tipos de gráficos** sobre **5 Data Shapes canônicos**, rotas configuráveis via `routes.yaml` e **embed autenticado via `<iframe>`**.
+> Motor determinístico de geração de gráficos (**100% sem IA**) com backend em **Rust** otimizado para grandes volumes de dados, arquitetura totalmente plugável, **35 tipos de gráficos** sobre **5 Data Shapes canônicos**, rotas configuráveis via `routes.yaml` e **embed autenticado via `<iframe>`**.
 
 - Guia completo para agentes e contribuidores: [AGENTS.md](AGENTS.md)
 - Blueprint técnico da arquitetura: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -24,7 +24,7 @@ dash4fun/
 │   │   └── routes.yaml          # Rotas declarativas configuráveis
 │   └── crates/
 │       ├── chart-core/          # [Fase 1] 5 Data Shapes, Lexer PT/EN, 7 Parsers, LTTB, Agregações, Inferência e 6 Traits
-│       ├── chart-plugins/       # [Fase 1] 34 ChartPlugins (Apache ECharts option) + 4 ThemePlugins
+│       ├── chart-plugins/       # [Fase 1] 35 ChartPlugins (Apache ECharts option) + 5 ThemePlugins
 │       ├── chart-cli/           # [Fase 1] CLI (types, demo, parse, bench-lttb)
 │       ├── chart-auth/          # [Fase 2] HS256 JWT puro Rust, locked_params, ApiKey, OriginAllowlist, CSP headers
 │       ├── chart-render/        # [Fase 2] NativeSvgRenderer (SVG + PNG via resvg)
@@ -32,7 +32,17 @@ dash4fun/
 └── frontend/                    # [Fase 3] TypeScript + React + Vite + Apache ECharts (Studio + Embed Lab + /embed/:route)
 ```
 
-## Comandos Rápidos
+## Comandos Rápidos (Tudo Junto pela Raiz)
+
+Na raiz de `dash4fun/`, suba **backend Rust + frontend Vite** em um único terminal (Ctrl+C encerra os dois):
+
+```bash
+npm run dev       # Sobe API Rust (:8080) + Frontend Vite (:5173)
+npm run dev:back  # Apenas backend Rust
+npm run dev:front # Apenas frontend Vite
+```
+
+## Comandos Rápidos (Backend Individual)
 
 A partir de `backend/` (no Windows, usando `+stable-x86_64-pc-windows-msvc`):
 
@@ -43,7 +53,7 @@ cargo +stable-x86_64-pc-windows-msvc test --workspace
 # Subir a API HTTP (default: http://127.0.0.1:8080)
 cargo +stable-x86_64-pc-windows-msvc run -p chart-api
 
-# CLI: listar os 34 tipos de gráficos e 4 temas
+# CLI: listar os 35 tipos de gráficos e 5 temas
 cargo +stable-x86_64-pc-windows-msvc run -p chart-cli -- types
 
 # CLI: demo dos 5 Data Shapes
@@ -56,7 +66,7 @@ cargo +stable-x86_64-pc-windows-msvc run --release -p chart-cli -- bench-lttb
 ## Endpoints Principais (`chart-api`)
 
 - `GET /health` — status e métricas básicas
-- `GET /api/types` — catálogo dos 34 gráficos, 4 temas e 7 parsers
+- `GET /api/types` — catálogo dos 35 gráficos, 5 temas e 8 parsers
 - `GET /api/routes` — rotas configuradas em `config/routes.yaml`
 - `POST /api/parse` — texto (incluindo intenções naturais PT/EN, `ranking`, `top N`, `tema escuro`) → `ChartSpec` JSON
 - `POST /api/parse-dashboard` — múltiplos blocos separados por `---` → `{ count, widgets }`

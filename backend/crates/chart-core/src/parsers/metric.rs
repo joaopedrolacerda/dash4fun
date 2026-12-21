@@ -46,7 +46,7 @@ impl ParserPlugin for MetricParser {
         let mut items = Vec::new();
         let hint_is_metric = matches!(
             ctx.chart_hint.as_deref(),
-            Some("gauge") | Some("progress-ring") | Some("bullet")
+            Some("big-number") | Some("gauge") | Some("progress-ring") | Some("bullet")
         );
 
         for line in &lines {

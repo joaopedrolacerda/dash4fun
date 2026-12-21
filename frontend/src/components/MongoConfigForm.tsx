@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle2,
   Database,
   FlaskConical,
   List,
@@ -20,11 +19,14 @@ import type {
   SecretResolverStatusResponse,
 } from '../api/types';
 import {
+  expandMongoLists,
   parseMongoJsonFields,
   type MongoWidgetSource,
 } from './DataSourceHelpers';
+import { MongoFieldPicker } from './MongoFieldPicker';
 import { PollIntervalPicker } from './HttpApiConfigForm';
-import { upsertSemanticSourceFromInspect } from './SemanticCatalogStore';
+import { loadSemanticCatalog } from './SemanticCatalogStore';
+import { collectDatabases, databaseKey, saveDatabase, type MongoDatabase } from './MongoDatabaseStore';
 
 export type { MongoWidgetSource };
 
@@ -49,6 +51,8 @@ export function MongoConfigForm({
   const [loadingList, setLoadingList] = useState(false);
   const [databases, setDatabases] = useState<string[]>([]);
   const [collections, setCollections] = useState<string[]>([]);
+  const [dbFilter, setDbFilter] = useState('');
+  const [colFilter, setColFilter] = useState('');
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inspected, setInspected] = useState<MongoInspectResponse | null>(null);
@@ -78,91 +82,113 @@ export function MongoConfigForm({
     onChangeSource({ ...source, ...partial });
   };
 
-  const activeValueFields = source.valueFields
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const savedBases = collectDatabases(loadSemanticCatalog());
+  const pendingList = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingList.current?.abort(), []);
 
-  const toggleValueField = (field: string) => {
-    const exists = activeValueFields.includes(field);
-    if (exists) {
-      if (activeValueFields.length <= 1) return;
-      patch({ valueFields: activeValueFields.filter((f) => f !== field).join(', ') });
-    } else {
-      patch({ valueFields: [...activeValueFields, field].join(', ') });
-    }
-  };
-
-  const handleListCollections = async () => {
+  const handleListCollections = async (base?: MongoDatabase) => {
+    pendingList.current?.abort();
+    const controller = new AbortController();
+    pendingList.current = controller;
+    setCollections([]);
     setLoadingList(true);
     setError(null);
+    const targetDb = base?.database ?? (source.database.trim() || undefined);
     try {
       const res = await fetchMongoCollections({
-        uri_env: source.uriEnv.trim() || 'MONGODB_URI',
+        uri_env: (base ?? source).uriEnv.trim() || 'MONGODB_URI',
         uri: devUri.trim() || undefined,
-        database: source.database.trim() || undefined,
-      });
+        database: targetDb,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setDatabases(res.databases);
-      setCollections(res.collections);
-      if (!source.database.trim() && res.databases.length > 0) {
-        patch({ database: res.databases[0] });
-      }
+      setCollections(targetDb ? res.collections : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao listar bancos/coleções.');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Erro ao listar bancos/coleções.');
     } finally {
-      setLoadingList(false);
+      if (!controller.signal.aborted) setLoadingList(false);
     }
   };
 
-  const handleTestAndDetect = async () => {
-    setTesting(true);
-    setError(null);
-    setInspected(null);
-    try {
-      const parsed = parseMongoJsonFields(source);
-      const res = await inspectMongoSource({
-        uri_env: source.uriEnv.trim() || 'MONGODB_URI',
-        uri: devUri.trim() || undefined,
-        database: source.database.trim(),
-        collection: source.collection.trim(),
-        mode: source.mode,
-        filter: parsed.filter,
-        pipeline: parsed.pipeline,
-        sort: parsed.sort,
-        limit: source.limit ?? 20,
-      });
-      setInspected(res);
-
-      // Auto-indexa o schema detectado no catálogo semântico (nunca armazena devUri)
-      upsertSemanticSourceFromInspect({
-        label: `MongoDB: ${source.database.trim()}.${source.collection.trim()}`,
-        source: {
-          ...source,
-          database: source.database.trim(),
-          collection: source.collection.trim(),
-        },
-        stringFields: res.string_fields,
-        numericFields: res.numeric_fields,
-        defaultLimit: source.limit,
-      });
-
-      const allDetected = [...res.string_fields, ...res.numeric_fields];
-      const nextPatch: Partial<MongoWidgetSource> = {};
-      if (!source.labelField.trim() || !allDetected.includes(source.labelField.trim())) {
-        nextPatch.labelField = res.suggested_label_field;
-      }
-      const validValues = activeValueFields.filter((f) => res.numeric_fields.includes(f));
-      if (validValues.length === 0 && res.suggested_value_fields.length > 0) {
-        nextPatch.valueFields = res.suggested_value_fields.join(', ');
-      }
-      if (Object.keys(nextPatch).length > 0) {
-        patch(nextPatch);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao consultar MongoDB.');
-    } finally {
-      setTesting(false);
+  const handleSelectDatabase = (db: string) => {
+    if (db !== source.database) {
+      patch({ database: db, collection: '' });
+      setColFilter('');
+      void handleListCollections({ database: db, uriEnv: source.uriEnv });
     }
+  };
+
+  const filteredDatabases = dbFilter.trim()
+    ? databases.filter((db) => db.toLowerCase().includes(dbFilter.trim().toLowerCase()))
+    : databases;
+
+  const filteredCollections = colFilter.trim()
+    ? collections.filter((col) => col.toLowerCase().includes(colFilter.trim().toLowerCase()))
+    : collections;
+
+  const [confirmedUri, setConfirmedUri] = useState('');
+  const [expansion, setExpansion] = useState<{ original: MongoWidgetSource; applied: MongoWidgetSource } | null>(null);
+  const [listPaths, setListPaths] = useState<string[]>([]);
+  const currentList = listPaths[listPaths.length - 1];
+  const [retry, setRetry] = useState(0);
+  const [inspectionError, setInspectionError] = useState('');
+  const { uriEnv, database, collection, mode, filterJson, pipelineJson, sortJson, limit } = source;
+
+  useEffect(() => {
+    setListPaths((paths) => paths.length ? [] : paths);
+  }, [uriEnv, database, collection, mode, filterJson, sortJson, pipelineJson, devUri]);
+
+  // Changing the selected columns must not re-run the database query.
+  useEffect(() => {
+    setInspected(null);
+    setInspectionError('');
+    setTesting(false);
+    if (!database.trim() || !collection.trim() || confirmedUri !== devUri) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const inspect = async () => {
+      setTesting(true);
+      try {
+        const preview = expandMongoLists(source, listPaths);
+        const query = parseMongoJsonFields(preview);
+        const result = await inspectMongoSource({
+          uri_env: uriEnv.trim() || 'MONGODB_URI',
+          uri: devUri.trim() || undefined,
+          database: database.trim(),
+          collection: collection.trim(),
+          mode: preview.mode,
+          ...query,
+          limit: limit ?? (mode === 'find' ? 50 : 200),
+        }, signal);
+        if (signal.aborted) return;
+        if (!result.fields) throw new Error('Atualize a API para listar os campos do MongoDB.');
+        setInspected(result);
+      } catch (err) {
+        if (!signal.aborted) setInspectionError(err instanceof Error ? err.message : 'Erro ao buscar campos.');
+      } finally {
+        if (!signal.aborted) setTesting(false);
+      }
+    };
+    const timer = window.setTimeout(inspect, 650);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [uriEnv, database, collection, mode, filterJson, pipelineJson, sortJson, limit, devUri, confirmedUri, retry, listPaths]);
+
+  const selectFields = (fields: Partial<MongoWidgetSource>) => {
+    if (!inspected) return;
+    const next = { ...expandMongoLists(source, listPaths), ...fields };
+    if (listPaths.length) setExpansion({ original: source, applied: next });
+    setListPaths([]);
+    if (!devUri.trim()) {
+      try {
+        saveDatabase(next);
+      } catch {
+        setError('Não foi possível salvar a base no navegador.');
+      }
+    }
+    onChangeSource(next);
   };
 
   const currentRef = source.uriEnv.trim() || 'MONGODB_URI';
@@ -234,18 +260,46 @@ export function MongoConfigForm({
           <input
             type="password"
             value={devUri}
-            onChange={(e) => setDevUri(e.target.value)}
+            onChange={(e) => {
+              setConfirmedUri('');
+              setDevUri(e.target.value);
+            }}
             placeholder="mongodb://127.0.0.1:27017 (deixe vazio para usar backend/.env)"
           />
         </label>
       )}
 
+      {!devUri && savedBases.length > 0 && (
+        <label className="field">
+          <span>Bases salvas</span>
+          <select value={savedBases.some((base) => databaseKey(base) === databaseKey(source)) ? databaseKey(source) : ''}
+            onChange={(event) => {
+              const base = savedBases.find((item) => databaseKey(item) === event.target.value);
+              if (!base) return;
+              setDatabases([]);
+              setColFilter('');
+              patch({ ...base, collection: '', mode: 'find', filterJson: '{}', sortJson: '',
+                pipelineJson: '', labelField: '', valueFields: '' });
+              void handleListCollections(base);
+            }}>
+            <option value="" disabled>Escolha uma base</option>
+            {savedBases.map((base) => <option key={databaseKey(base)} value={databaseKey(base)}>
+              {base.database} · {base.uriEnv}
+            </option>)}
+          </select>
+        </label>
+      )}
       <div className="mongo-db-row">
         <label className="field">
           <span>Database</span>
           <input
             value={source.database}
-            onChange={(e) => patch({ database: e.target.value })}
+            onChange={(e) => {
+              pendingList.current?.abort();
+              setCollections([]);
+              setLoadingList(false);
+              patch({ database: e.target.value, collection: '' });
+            }}
             placeholder="ex: loja"
             list="t2c-mongo-dbs"
           />
@@ -272,7 +326,7 @@ export function MongoConfigForm({
         <button
           type="button"
           className="btn btn-secondary btn-sm http-test-btn"
-          onClick={handleListCollections}
+          onClick={() => void handleListCollections()}
           disabled={loadingList}
           title="Listar bancos e coleções disponíveis"
         >
@@ -282,27 +336,69 @@ export function MongoConfigForm({
       </div>
 
       {(databases.length > 0 || collections.length > 0) && (
-        <div className="http-field-chips">
-          {databases.slice(0, 6).map((db) => (
-            <button
-              key={`db-${db}`}
-              type="button"
-              className={`tpl-chip ${source.database === db ? 'tpl-chip-active' : ''}`}
-              onClick={() => patch({ database: db })}
-            >
-              <Database size={10} /> {db}
-            </button>
-          ))}
-          {collections.slice(0, 8).map((col) => (
-            <button
-              key={`col-${col}`}
-              type="button"
-              className={`tpl-chip ${source.collection === col ? 'tpl-chip-active' : ''}`}
-              onClick={() => patch({ collection: col })}
-            >
-              {col}
-            </button>
-          ))}
+        <div className="mongo-picker-box">
+          {databases.length > 0 && (
+            <div className="mongo-picker-section">
+              <div className="mongo-picker-head">
+                <span className="muted">
+                  <Database size={11} /> Bancos ({databases.length})
+                </span>
+                {databases.length > 6 && (
+                  <input
+                    className="mongo-picker-filter"
+                    value={dbFilter}
+                    onChange={(e) => setDbFilter(e.target.value)}
+                    placeholder="Filtrar banco..."
+                  />
+                )}
+              </div>
+              <div className="mongo-chip-scroll">
+                {filteredDatabases.map((db) => (
+                  <button
+                    key={`db-${db}`}
+                    type="button"
+                    className={`tpl-chip ${source.database === db ? 'tpl-chip-active' : ''}`}
+                    onClick={() => handleSelectDatabase(db)}
+                    title={db}
+                  >
+                    <Database size={10} /> {db}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {collections.length > 0 && (
+            <div className="mongo-picker-section">
+              <div className="mongo-picker-head">
+                <span className="muted">
+                  <List size={11} /> Collections de <strong>{source.database || 'banco'}</strong> (
+                  {collections.length})
+                </span>
+                {collections.length > 6 && (
+                  <input
+                    className="mongo-picker-filter"
+                    value={colFilter}
+                    onChange={(e) => setColFilter(e.target.value)}
+                    placeholder="Filtrar collection..."
+                  />
+                )}
+              </div>
+              <div className="mongo-chip-scroll">
+                {filteredCollections.map((col) => (
+                  <button
+                    key={`col-${col}`}
+                    type="button"
+                    className={`tpl-chip ${source.collection === col ? 'tpl-chip-active' : ''}`}
+                    onClick={() => patch({ collection: col })}
+                    title={col}
+                  >
+                    {col}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -327,11 +423,14 @@ export function MongoConfigForm({
         <button
           type="button"
           className="btn btn-secondary btn-sm http-test-btn"
-          onClick={handleTestAndDetect}
+          onClick={() => {
+            setConfirmedUri(devUri);
+            setRetry((n) => n + 1);
+          }}
           disabled={testing || !source.database.trim() || !source.collection.trim()}
         >
           {testing ? <Loader2 size={13} className="spin" /> : <FlaskConical size={13} />}
-          {testing ? 'Testando...' : 'Testar & Detectar'}
+          {testing ? 'Buscando…' : 'Atualizar campos'}
         </button>
       </div>
 
@@ -358,6 +457,17 @@ export function MongoConfigForm({
           </label>
         </div>
       ) : (
+        <>
+        <label className="field">
+          <span>Filtro JSON (aplicado antes do pipeline)</span>
+          <textarea
+            className="text-editor mongo-query-textarea"
+            value={source.filterJson ?? '{}'}
+            onChange={(e) => patch({ filterJson: e.target.value })}
+            placeholder='{}'
+            spellCheck={false}
+          />
+        </label>
         <label className="field">
           <span>Pipeline JSON (aggregate — bloqueia $out/$merge/$where/$function)</span>
           <textarea
@@ -368,72 +478,71 @@ export function MongoConfigForm({
             spellCheck={false}
           />
         </label>
+        </>
       )}
 
       {error && <div className="error-banner">{error}</div>}
 
-      {inspected && (
-        <div className="http-test-status">
-          <div className="http-test-status-head">
-            <CheckCircle2 size={13} />
-            <strong>
-              {inspected.item_count}{' '}
-              {inspected.item_count === 1 ? 'documento encontrado' : 'documentos encontrados'}
-            </strong>
+      {expansion && !currentList && mode === 'aggregate' && pipelineJson === expansion.applied.pipelineJson &&
+        database === expansion.applied.database && collection === expansion.applied.collection &&
+        uriEnv === expansion.applied.uriEnv && (
+          <div className="mongo-list-preview">
+            <span>Uma linha por item da lista</span>
+            <button type="button" className="tpl-chip" onClick={() => {
+              onChangeSource({ ...expansion.original, limit });
+              setExpansion(null);
+            }}>Desfazer expansão</button>
           </div>
-
-          {inspected.string_fields.length > 0 && (
-            <div className="http-field-chips">
-              <span className="muted">Rótulo:</span>
-              {inspected.string_fields.slice(0, 8).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className={`tpl-chip ${source.labelField.trim() === f ? 'tpl-chip-active' : ''}`}
-                  onClick={() => patch({ labelField: f })}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {inspected.numeric_fields.length > 0 && (
-            <div className="http-field-chips">
-              <span className="muted">Valores:</span>
-              {inspected.numeric_fields.slice(0, 8).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className={`tpl-chip ${activeValueFields.includes(f) ? 'tpl-chip-active' : ''}`}
-                  onClick={() => toggleValueField(f)}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          )}
+        )}
+      {currentList && (
+        <div className="mongo-list-preview">
+          <button type="button" className="tpl-chip" onClick={() => setListPaths(listPaths.slice(0, -1))}>
+            ← Voltar
+          </button>
+          <strong>Itens de {currentList}</strong>
+          <small>Cada item vira uma linha, até o limite da consulta. Escolha um campo para aplicar ao gráfico.</small>
         </div>
       )}
+      {inspectionError && <div className="error-banner">{inspectionError}</div>}
+      {inspected ? (
+        <MongoFieldPicker data={inspected} source={source} onSelect={selectFields}
+          currentList={currentList}
+          onExplore={(path) => {
+            setInspected(null);
+            setListPaths([...listPaths, path]);
+          }}
+        />
+      ) : (
+        <span className="muted" role="status">
+          {confirmedUri !== devUri ? 'Clique em Atualizar campos para testar a URI temporária.'
+            : testing || (database.trim() && collection.trim() && !inspectionError)
+            ? 'Listando os campos da consulta…' : inspectionError
+            ? 'Revise a consulta ou informe os campos manualmente.'
+            : 'Selecione o banco e a coleção para listar os campos.'}
+        </span>
+      )}
 
-      <div className="http-field-grid">
-        <label className="field">
-          <span>Campo de rótulo (labelField)</span>
-          <input
-            value={source.labelField}
-            onChange={(e) => patch({ labelField: e.target.value })}
-            placeholder="_id ou categoria"
-          />
-        </label>
-        <label className="field">
-          <span>Campos de valor (vírgula)</span>
-          <input
-            value={source.valueFields}
-            onChange={(e) => patch({ valueFields: e.target.value })}
-            placeholder="total ou vendas, meta"
-          />
-        </label>
-      </div>
+      <details className="mongo-manual">
+        <summary>Informar campos manualmente</summary>
+        <div className="http-field-grid">
+          <label className="field">
+            <span>Campo de rótulo (labelField)</span>
+            <input
+              value={source.labelField}
+              onChange={(e) => patch({ labelField: e.target.value })}
+              placeholder="_id ou categoria"
+            />
+          </label>
+          <label className="field">
+            <span>Campos de valor (vírgula)</span>
+            <input
+              value={source.valueFields}
+              onChange={(e) => patch({ valueFields: e.target.value })}
+              placeholder="total ou vendas, meta"
+            />
+          </label>
+        </div>
+      </details>
 
       <PollIntervalPicker value={refreshIntervalSec} onChange={onChangeInterval} />
     </div>

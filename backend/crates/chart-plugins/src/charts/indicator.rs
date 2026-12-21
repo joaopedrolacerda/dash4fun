@@ -293,3 +293,102 @@ impl ChartPlugin for IndicatorChartPlugin {
         Ok(opt)
     }
 }
+
+pub(crate) struct BigNumber(ChartMetadata);
+
+impl BigNumber {
+    pub(crate) fn new() -> Self {
+        Self(make_meta(
+            "big-number",
+            "Big Number",
+            "Indicador",
+            "Destaca uma métrica ou a soma de uma única série após os filtros.",
+            vec![DataShapeKind::Metric, DataShapeKind::Series],
+            vec![],
+            &["big-number", "big number", "bignumber", "número grande", "total", "kpi"],
+        ))
+    }
+}
+
+fn display_number(value: f64, unit: &str) -> String {
+    let digits = if value != 0.0 && value.abs() < 0.000001 {
+        value.abs().to_string()
+    } else {
+        format!("{:.6}", value.abs())
+    };
+    let (whole, decimals) = digits.split_once('.').unwrap_or((&digits, ""));
+    let mut output = String::new();
+    if value < 0.0 { output.push('-'); }
+    if matches!(unit, "R$" | "$" | "€" | "£" | "US$") {
+        output.push_str(unit);
+        output.push(' ');
+    }
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { output.push('.'); }
+        output.push(digit);
+    }
+    let fraction = decimals.trim_end_matches('0');
+    if !fraction.is_empty() {
+        output.push(',');
+        output.push_str(fraction);
+    }
+    match unit {
+        "%" => output.push('%'),
+        "" | "R$" | "$" | "€" | "£" | "US$" => {}
+        _ => { output.push(' '); output.push_str(unit); }
+    }
+    output
+}
+
+impl ChartPlugin for BigNumber {
+    fn id(&self) -> &str { "big-number" }
+    fn meta(&self) -> &ChartMetadata { &self.0 }
+
+    fn can_render(&self, data: &CanonicalData) -> bool {
+        match data {
+            CanonicalData::Metric(m) => m.items.len() == 1,
+            CanonicalData::Series(s) => s.series.len() == 1
+                && s.series[0].values.iter().any(Option::is_some),
+            _ => false,
+        }
+    }
+
+    fn build_option(&self, input: &ChartBuildInput<'_>, theme: &dyn ThemePlugin) -> Result<Value, CoreError> {
+        let (value, unit, caption) = match input.data {
+            CanonicalData::Metric(m) if m.items.len() == 1 => {
+                let item = &m.items[0];
+                (item.value, item.unit.as_deref(), item.label.as_str())
+            }
+            CanonicalData::Series(s) if s.series.len() == 1 => {
+                let total = input.original_total.unwrap_or_else(|| s.series[0].values.iter().flatten().sum());
+                (total, s.unit.as_deref(), "Total")
+            }
+            other => return Err(CoreError::IncompatibleChart {
+                chart_id: self.id().into(), shape: other.kind().as_str().into(),
+            }),
+        };
+        if !value.is_finite() {
+            return Err(CoreError::InvalidData("Total fora do intervalo numérico.".into()));
+        }
+        let caption = if input.title.is_some_and(|t| t.eq_ignore_ascii_case(caption)) {
+            ""
+        } else {
+            caption
+        };
+        let text = display_number(value, unit.unwrap_or_default());
+        let font_size = (460 / text.chars().count().max(1)).clamp(16, 56);
+        let mut option = base_option(input.title, theme, "item");
+        option["tooltip"] = json!({"show": false});
+        option["series"] = json!([{
+            "type": "gauge", "center": ["50%", "54%"],
+            "axisLine": {"show": false}, "splitLine": {"show": false},
+            "axisLabel": {"show": false}, "axisTick": {"show": false},
+            "pointer": {"show": false},
+            "detail": {"offsetCenter": [0, 0], "formatter": text, "fontSize": font_size,
+                "color": theme.tokens().text_color, "fontWeight": 700},
+            "title": {"offsetCenter": [0, 46], "fontSize": 14, "color": theme.tokens().muted_text_color},
+            "data": [{"name": caption, "value": value}]
+        }]);
+        Ok(option)
+    }
+}

@@ -33,7 +33,7 @@ fn fmt_val(v: f64) -> String {
     }
 }
 
-/// Renderiza qualquer `ChartSpec` (todos os 5 Data Shapes e 34 tipos) em SVG puro e autocontido.
+/// Renderiza qualquer `ChartSpec` (todos os 5 Data Shapes e 35 tipos) em SVG puro e autocontido.
 pub fn render_spec_to_svg(
     spec: &ChartSpec,
     theme: &ThemeTokens,
@@ -66,6 +66,18 @@ pub fn render_spec_to_svg(
     };
 
     let chart_id = spec.chart_type.as_str();
+    if chart_id == "big-number" {
+        let series = &spec.option["series"][0];
+        let value = series["detail"]["formatter"].as_str().unwrap_or("");
+        let caption = series["data"][0]["name"].as_str().unwrap_or("");
+        let size = (w * 1.35 / value.chars().count().max(1) as f64).min(h * 0.26).min(76.);
+        let y = (top_pad + h) / 2.;
+        out.push_str(&format!(
+            r#"<g text-anchor="middle"><text x="50%" y="{y}" font-size="{size}" font-weight="700" fill="{}">{}</text><text x="50%" y="{}" font-size="14" fill="{}">{}</text></g></svg>"#,
+            esc(&theme.text_color), esc(value), y + 32., esc(&theme.muted_text_color), esc(caption)
+        ));
+        return Ok(out);
+    }
 
     match &spec.data {
         CanonicalData::Series(s) => match chart_id {

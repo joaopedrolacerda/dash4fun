@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
   Link2,
@@ -8,6 +8,9 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
+import { isChatExample } from './DashboardsStore';
+import { WidthPicker } from './CardLayoutControls';
+import { EChartView } from './EChartView';
 import type { ChartSpec } from '../api/types';
 import type { SelectableRoute } from './CustomRoutesStore';
 import type { DashboardWidget } from './DashBuilderView';
@@ -26,6 +29,8 @@ type ApiKind = 'http' | 'mongodb' | 'route';
 interface WidgetEditorDrawerProps {
   widget: DashboardWidget;
   spec: ChartSpec | null;
+  error?: string;
+  onPreviewChart: (id: string) => Promise<ChartSpec>;
   routes: SelectableRoute[];
   lastUpdatedAt?: number;
   isRefreshing?: boolean;
@@ -48,6 +53,8 @@ function formatSyncTime(epochMs?: number): string | null {
 export function WidgetEditorDrawer({
   widget,
   spec,
+  error,
+  onPreviewChart,
   routes,
   lastUpdatedAt,
   isRefreshing = false,
@@ -96,8 +103,8 @@ export function WidgetEditorDrawer({
       : activeHttpSource
         ? 'HTTP API'
         : activeMongoSource
-          ? `MongoDB: ${activeMongoSource.collection || activeMongoSource.database || 'db'}`
-          : 'Manual';
+          ? `MongoDB: ${activeMongoSource.database}.${activeMongoSource.collection}`
+          : isChatExample(widget) ? 'Exemplo do chat' : 'Manual';
 
   const handleDisconnectApi = () => {
     onPatchWidget({
@@ -158,6 +165,17 @@ export function WidgetEditorDrawer({
         </div>
 
         <div className="drawer-body">
+          {error ? (
+            <div className="error-banner" role="alert">{error}</div>
+          ) : spec ? (
+            <ChartChoices
+              widget={widget}
+              spec={spec}
+              allowed={activeRoute?.allowedTypes}
+              onPreview={onPreviewChart}
+              onApply={(chartOverride) => onPatchWidget({ chartOverride })}
+            />
+          ) : <span className="muted">Verificando formatos compatíveis…</span>}
           {step === 'source' && (
             <>
               <div className="drawer-meta-grid">
@@ -171,43 +189,10 @@ export function WidgetEditorDrawer({
                 </label>
 
                 <div className="field">
-                  <span>Largura</span>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={`seg-btn ${widget.span === 1 ? 'seg-btn-active' : ''}`}
-                      onClick={() => onPatchWidget({ span: 1 })}
-                    >
-                      1 col
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${widget.span === 2 ? 'seg-btn-active' : ''}`}
-                      onClick={() => onPatchWidget({ span: 2 })}
-                    >
-                      2 cols
-                    </button>
-                  </div>
+                  <span>Largura no computador</span>
+                  <WidthPicker widget={widget} onChange={onPatchWidget} />
                 </div>
               </div>
-
-              {spec && spec.recommendations.length > 0 && (
-                <div className="field">
-                  <span>Tipo de gráfico</span>
-                  <div className="drawer-chart-chips">
-                    {spec.recommendations.slice(0, 8).map((rec) => (
-                      <button
-                        key={rec.chart_id}
-                        type="button"
-                        className={`tpl-chip ${spec.chart_type === rec.chart_id ? 'tpl-chip-active' : ''}`}
-                        onClick={() => onPatchWidget({ chartOverride: rec.chart_id })}
-                      >
-                        {rec.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               <div className="step-section-divider" />
 
@@ -217,10 +202,10 @@ export function WidgetEditorDrawer({
                     <span>
                       <Lock size={13} />{' '}
                       {activeHttpSource ? (
-                        <>Dados sincronizados via <strong>HTTP API</strong> (somente leitura)</>
+                        <>{error ? 'Fonte' : 'Dados sincronizados via'} <strong>HTTP API</strong> (somente leitura)</>
                       ) : activeMongoSource ? (
                         <>
-                          Dados sincronizados do <strong>MongoDB</strong> (
+                          {error ? 'Fonte' : 'Dados sincronizados do'} <strong>MongoDB</strong> (
                           {activeMongoSource.database}.{activeMongoSource.collection}) (somente leitura)
                         </>
                       ) : (
@@ -531,5 +516,112 @@ export function WidgetEditorDrawer({
         </div>
       </aside>
     </div>
+  );
+}
+
+function ChartChoices({ widget, spec, allowed, onPreview, onApply }: {
+  widget: DashboardWidget;
+  spec: ChartSpec;
+  allowed?: string[];
+  onPreview: (id: string) => Promise<ChartSpec>;
+  onApply: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [trial, setTrial] = useState<ChartSpec | null>(null);
+  const [pending, setPending] = useState('');
+  const [failure, setFailure] = useState('');
+  const request = useRef(0);
+  const choices = spec.recommendations.filter((choice) =>
+    !allowed?.length || allowed.includes(choice.chart_id),
+  );
+  // Keep the total visible alongside the top visual recommendations.
+  const numberIndex = choices.findIndex((choice) => choice.chart_id === 'big-number');
+  if (numberIndex > 3) choices.splice(3, 0, ...choices.splice(numberIndex, 1));
+  const fallback = widget.chartOverride && widget.chartOverride !== spec.chart_type;
+
+  const reset = () => {
+    request.current++;
+    setPending('');
+    setTrial(null);
+    setFailure('');
+  };
+
+  useEffect(() => {
+    reset();
+  }, [widget]);
+
+  const preview = async (id: string) => {
+    reset();
+    if (id === spec.chart_type) return;
+    const version = request.current;
+    setPending(id);
+    try {
+      const result = await onPreview(id);
+      if (version !== request.current) return;
+      if (result.chart_type === id) setTrial(result);
+      else setFailure('Os dados mudaram. Atualize o card para ver as novas opções.');
+    } catch (err) {
+      if (version === request.current) {
+        setFailure(err instanceof Error ? err.message : 'Não foi possível gerar a prévia.');
+      }
+    } finally {
+      if (version === request.current) setPending('');
+    }
+  };
+
+  return (
+    <section className="chart-choices">
+      <strong>{spec.chart_name}</strong>
+      {spec.diagnostics.parser_id === 'mongo_categories' && (
+        <span className="muted">{spec.diagnostics.warnings[spec.diagnostics.warnings.length - 1]}</span>
+      )}
+      {fallback && (
+        <span className="muted" role="status">
+          {widget.chartOverride === 'scatter' ? 'Dispersão' : widget.chartOverride} não aceita estes dados.
+          Usamos uma opção compatível.
+        </span>
+      )}
+      <div className="drawer-chart-chips">
+        {(expanded ? choices : choices.slice(0, 4)).map((choice) => {
+          const selected = choice.chart_id === (pending || trial?.chart_type || spec.chart_type);
+          return (
+            <button key={choice.chart_id} type="button" aria-pressed={selected}
+              className={`tpl-chip ${selected ? 'tpl-chip-active' : ''}`}
+              title={choice.reason} onClick={() => void preview(choice.chart_id)}>
+              {choice.name}
+            </button>
+          );
+        })}
+        {choices.length > 4 && (
+          <button type="button" className="tpl-chip" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>
+            {expanded ? 'Ver menos' : `+ ${choices.length - 4} opções`}
+          </button>
+        )}
+      </div>
+      {(trial ?? spec).chart_type === 'big-number' && spec.data.shape === 'series' && (
+        <small className="muted">Soma da série após os filtros.</small>
+      )}
+      {expanded && spec.data.shape === 'series' && spec.data.series.length > 1 && (
+        <small className="muted">Para usar Big Number, selecione um único campo de valor na fonte.</small>
+      )}
+      {pending && <span role="status">Testando com seus dados…</span>}
+      {failure && <span role="alert">{failure}</span>}
+      {trial ? (
+        <>
+          <EChartView option={trial.option} height={210} numberFormat={trial.applied_style?.number_format} />
+          <div className="drawer-chart-chips">
+            <button className="btn btn-primary btn-sm" onClick={() => onApply(trial.chart_type)}>
+              Aplicar {trial.chart_name}
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={reset}>Cancelar</button>
+          </div>
+        </>
+      ) : fallback && !pending ? (
+        <button className="btn btn-secondary btn-sm" onClick={() => onApply(spec.chart_type)}>
+          Manter {spec.chart_name}
+        </button>
+      ) : null}
+    </section>
   );
 }

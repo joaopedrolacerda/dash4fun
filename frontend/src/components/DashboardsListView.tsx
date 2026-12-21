@@ -1,23 +1,35 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { CardDragHandle } from './CardDragHandle';
+import { reorderCards } from './DashboardLayout';
 import {
   Check,
   Copy,
-  FolderOpen,
+  FilePlus2,
   LayoutDashboard,
   Pencil,
   Plus,
   Search,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   DASHBOARD_TEMPLATES,
+  type DashboardCategory,
   type DashboardRecord,
 } from './DashboardsStore';
 
+const CATEGORY_FILTERS: ('Todos' | DashboardCategory)[] = [
+  'Todos',
+  'Negócios',
+  'Produto & SaaS',
+  'Financeiro',
+  'Operações & SRE',
+  'Analytics',
+];
+
 interface DashboardsListViewProps {
   dashboards: DashboardRecord[];
+  onReorder: (next: DashboardRecord[]) => void;
   onOpenDashboard: (id: string) => void;
   onCreateFromTemplate: (templateId: string, name?: string) => void;
   onDuplicateDashboard: (id: string) => void;
@@ -43,6 +55,7 @@ function formatUpdatedAt(iso: string): string {
 
 export function DashboardsListView({
   dashboards,
+  onReorder,
   onOpenDashboard,
   onCreateFromTemplate,
   onDuplicateDashboard,
@@ -50,28 +63,30 @@ export function DashboardsListView({
   onDeleteDashboard,
   onOpenChatbotCreateDash,
 }: DashboardsListViewProps) {
+  const [dropTarget, setDropTarget] = useState<number | null>(null);
   const [search, setSearch] = useState('');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<'Todos' | DashboardCategory>('Todos');
+
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState<(typeof DASHBOARD_TEMPLATES)[number]>();
   const [newName, setNewName] = useState('');
-  const [newTemplateId, setNewTemplateId] = useState('comercial');
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const filtered = search.trim()
-    ? dashboards.filter(
-        (d) =>
-          d.name.toLowerCase().includes(search.toLowerCase()) ||
-          (d.description?.toLowerCase().includes(search.toLowerCase()) ?? false),
-      )
-    : dashboards;
+  const query = search.trim().toLocaleLowerCase('pt-BR');
+  const filtered = dashboards.filter((dash) =>
+    [dash.name, dash.description].some((value) => value?.toLocaleLowerCase('pt-BR').includes(query)),
+  );
+  const templates = DASHBOARD_TEMPLATES.filter((tpl) =>
+    tpl.id !== 'blank' && (categoryFilter === 'Todos' || tpl.category === categoryFilter),
+  );
 
-  const handleQuickCreate = () => {
-    onCreateFromTemplate(newTemplateId, newName.trim() || undefined);
+  const chooseTemplate = (id: string) => {
+    setSelected(DASHBOARD_TEMPLATES.find((tpl) => tpl.id === id));
     setNewName('');
-    setNewTemplateId('comercial');
-    setCreateOpen(false);
+    dialog.current?.showModal();
   };
 
   const commitRename = (id: string) => {
@@ -86,110 +101,74 @@ export function DashboardsListView({
   return (
     <div className="dash-list-view">
       <div className="dash-list-header">
-        <div>
-          <h1>Meus Dashboards</h1>
-          <p className="muted">
-            Abra um painel existente, comece de um template pronto ou peça para o{' '}
-            <button
-              type="button"
-              className="inline-link-btn"
-              onClick={onOpenChatbotCreateDash}
-            >
-              Assistente montar um pra você
-            </button>
-            .
-          </p>
-        </div>
-
+        <h1>Meus dashboards</h1>
         <div className="dash-list-header-actions">
-          {dashboards.length >= 4 && (
+          {(dashboards.length > 1 || search) && (
             <label className="search-input-wrap">
               <Search size={14} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar dashboard..."
-              />
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+                aria-label="Buscar nos meus dashboards" placeholder="Buscar dashboard" />
             </label>
           )}
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onOpenChatbotCreateDash}
-          >
-            <Sparkles size={14} /> Criar pelo Chat
+          <button className="btn btn-primary" onClick={() => chooseTemplate('blank')}>
+            <Plus size={15} /> Criar em branco
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setCreateOpen((v) => !v)}
-          >
-            {createOpen ? <X size={15} /> : <Plus size={15} />}
-            {createOpen ? 'Fechar' : 'Novo Dashboard'}
+          <button className="btn btn-secondary" onClick={onOpenChatbotCreateDash}>
+            <Sparkles size={15} /> Criar pelo chat
           </button>
         </div>
       </div>
-
-      {createOpen && (
-        <div className="panel dash-quick-create">
-          <div className="dash-quick-create-row">
-            <input
-              className="dash-quick-create-input"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleQuickCreate()}
-              placeholder="Nome do novo dashboard (ex: Comercial Q1)"
-              autoFocus
-            />
-            <button type="button" className="btn btn-primary" onClick={handleQuickCreate}>
-              <Plus size={15} /> Criar e abrir
-            </button>
-          </div>
-          <div className="dash-tpl-pill-row">
-            <span className="muted">Template:</span>
-            {DASHBOARD_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                className={`tpl-chip ${newTemplateId === tpl.id ? 'tpl-chip-active' : ''}`}
-                onClick={() => setNewTemplateId(tpl.id)}
-              >
-                {tpl.name} <span className="muted">({tpl.badge})</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       {filtered.length === 0 ? (
         <div className="panel empty-card">
           {search.trim()
             ? `Nenhum dashboard encontrado para "${search}".`
-            : 'Você ainda não tem dashboards. Clique em "Novo Dashboard" ou escolha um template abaixo.'}
+            : 'Você ainda não tem dashboards. Crie em branco ou escolha um modelo abaixo.'}
         </div>
       ) : (
         <div className="dash-list-grid">
-          {filtered.map((dash) => {
+          {filtered.map((dash, index) => {
+            const move = (to: number) => {
+              const next = reorderCards(dashboards, index, to);
+              if (next !== dashboards) onReorder(next);
+            };
             const apiCount = dash.widgets.filter(
-              (w) => Boolean(w.routeId) || w.source?.kind === 'route',
+              (w) =>
+                Boolean(w.routeId) ||
+                w.source?.kind === 'route' ||
+                w.source?.kind === 'http' ||
+                w.source?.kind === 'mongodb',
             ).length;
-            const manualCount = dash.widgets.length - apiCount;
             const isRenaming = renamingId === dash.id;
             const isConfirmingDelete = confirmDeleteId === dash.id;
 
             return (
               <article
                 key={dash.id}
-                className="panel dash-summary-card"
-                onClick={() => {
-                  if (!isRenaming && !isConfirmingDelete) onOpenDashboard(dash.id);
-                }}
+                data-card-index={index}
+                className={`panel dash-summary-card ${dropTarget === index ? 'dash-card-drop-target' : ''}`}
               >
                 <div className="dash-summary-head">
-                  <div className="dash-summary-icon">
-                    <LayoutDashboard size={17} />
-                  </div>
-
+                  {!query && dashboards.length > 1 && (
+                    <CardDragHandle
+                      title={dash.name}
+                      index={index}
+                      onTarget={setDropTarget}
+                      onDrop={move}
+                      onMove={(direction) => move(index + (direction === 'up' ? -1 : 1))}
+                    />
+                  )}
+                  <button className="saved-dashboard" onClick={() => onOpenDashboard(dash.id)}
+                    disabled={isRenaming || isConfirmingDelete} title={dash.description}>
+                    <span className="dash-summary-icon"><LayoutDashboard size={17} /></span>
+                    <span>
+                      <strong>{dash.name}</strong>
+                      <small title={apiCount + ' gráficos via API ou banco de dados'}>
+                        {dash.widgets.length} {dash.widgets.length === 1 ? 'gráfico' : 'gráficos'}
+                        {' · '}{formatUpdatedAt(dash.updatedAt)}
+                      </small>
+                    </span>
+                  </button>
                   <div
                     className="dash-summary-actions"
                     onClick={(e) => e.stopPropagation()}
@@ -219,12 +198,8 @@ export function DashboardsListView({
                       className="icon-btn"
                       title="Excluir"
                       onClick={() => {
-                        if (dash.widgets.length === 0) {
-                          onDeleteDashboard(dash.id);
-                        } else {
-                          setConfirmDeleteId(isConfirmingDelete ? null : dash.id);
-                          setRenamingId(null);
-                        }
+                        setConfirmDeleteId(isConfirmingDelete ? null : dash.id);
+                        setRenamingId(null);
                       }}
                     >
                       <Trash2 size={13} />
@@ -232,7 +207,7 @@ export function DashboardsListView({
                   </div>
                 </div>
 
-                {isRenaming ? (
+                {isRenaming && (
                   <div
                     className="dash-rename-row"
                     onClick={(e) => e.stopPropagation()}
@@ -254,15 +229,9 @@ export function DashboardsListView({
                       <Check size={13} />
                     </button>
                   </div>
-                ) : (
-                  <h3 className="dash-summary-title">{dash.name}</h3>
                 )}
 
-                {dash.description && (
-                  <p className="dash-summary-desc">{dash.description}</p>
-                )}
-
-                {isConfirmingDelete ? (
+                {isConfirmingDelete && (
                   <div
                     className="dash-delete-confirm"
                     onClick={(e) => e.stopPropagation()}
@@ -288,34 +257,6 @@ export function DashboardsListView({
                       </button>
                     </div>
                   </div>
-                ) : (
-                  <>
-                    <div className="dash-summary-badges">
-                      <span className="badge badge-subtle">
-                        {dash.widgets.length}{' '}
-                        {dash.widgets.length === 1 ? 'gráfico' : 'gráficos'}
-                      </span>
-                      {apiCount > 0 && (
-                        <span className="badge source-badge source-badge-route">
-                          {apiCount} API
-                        </span>
-                      )}
-                      {manualCount > 0 && (
-                        <span className="badge source-badge source-badge-text">
-                          {manualCount} manual
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="dash-summary-footer">
-                      <span className="muted">
-                        Atualizado {formatUpdatedAt(dash.updatedAt)}
-                      </span>
-                      <span className="dash-open-cue">
-                        <FolderOpen size={13} /> Abrir
-                      </span>
-                    </div>
-                  </>
                 )}
               </article>
             );
@@ -325,26 +266,53 @@ export function DashboardsListView({
 
       <section className="dash-templates-section">
         <div className="dash-templates-head">
-          <h2>Começar de um template</h2>
-          <span className="muted">1 clique para criar e abrir no canvas</span>
+          <h2>Criar com um modelo</h2>
+          <select aria-label="Categoria dos modelos" value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as typeof categoryFilter)}>
+            {CATEGORY_FILTERS.map((cat) => (
+              <option key={cat} value={cat}>{cat === 'Todos' ? 'Todas as categorias' : cat}</option>
+            ))}
+          </select>
         </div>
         <div className="dash-templates-grid">
-          {DASHBOARD_TEMPLATES.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              className="dash-template-card"
-              onClick={() => onCreateFromTemplate(tpl.id)}
-            >
-              <div className="dash-template-card-head">
-                <strong>{tpl.name}</strong>
-                <span className="badge badge-subtle">{tpl.badge}</span>
-              </div>
-              <p>{tpl.description}</p>
+          {templates.map((tpl) => (
+            <button key={tpl.id} className="dash-template-card" onClick={() => chooseTemplate(tpl.id)}>
+              <FilePlus2 size={17} />
+              {tpl.name}
             </button>
           ))}
         </div>
       </section>
+
+      <dialog ref={dialog} className="dashboard-dialog" aria-labelledby="create-title">
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (!selected) return;
+          dialog.current?.close();
+          onCreateFromTemplate(selected.id, newName.trim() || undefined);
+        }}>
+          <h2 id="create-title">Novo dashboard</h2>
+          {selected && selected.id !== 'blank' && (
+            <div>
+              <strong>{selected.name}</strong>
+              <p className="muted">{selected.description}</p>
+              <div className="tpl-tags-row">
+                {selected.chartTags.map((tag) => <span className="tpl-tag-pill" key={tag}>{tag}</span>)}
+              </div>
+            </div>
+          )}
+          <label>Nome do dashboard (opcional)
+            <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)}
+              placeholder={selected?.id === 'blank' ? 'Novo Dashboard' : selected?.name} />
+          </label>
+          <div className="dash-list-header-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => dialog.current?.close()}>
+              Cancelar
+            </button>
+            <button className="btn btn-primary" type="submit">Criar dashboard</button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }

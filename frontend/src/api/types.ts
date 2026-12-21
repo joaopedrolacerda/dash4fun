@@ -300,6 +300,7 @@ export type TransformStep =
 export interface ParseRequestPayload {
   text: string;
   chart_type?: string;
+  auto_compatible?: boolean;
   theme?: string;
   title?: string;
   unit?: string;
@@ -365,7 +366,38 @@ export interface MongoInspectRequest {
   limit?: number;
 }
 
+export interface MongoField {
+  path: string;
+  kind: 'number' | 'text' | 'boolean' | 'array' | 'mixed';
+  present: number;
+  example: string;
+  /** Distinct text values seen in the sample (older APIs omit it). */
+  values?: string[];
+}
+
+export interface MongoValuesRequest {
+  uri_env?: string;
+  uri?: string;
+  database: string;
+  collection: string;
+  fields: string[];
+}
+
+export interface MongoFieldValues {
+  field: string;
+  values: string[];
+  /** index: every value, read from an index. sample: random documents across the collection. */
+  source: 'index' | 'sample';
+  complete: boolean;
+}
+
+export interface MongoValuesResponse {
+  fields: MongoFieldValues[];
+  sampled: number;
+}
+
 export interface MongoInspectResponse {
+  fields: MongoField[];
   item_count: number;
   string_fields: string[];
   numeric_fields: string[];
@@ -387,6 +419,7 @@ export interface MongoQueryRequest {
   label_field: string;
   value_fields: string[];
   chart_type?: string;
+  auto_compatible?: boolean;
   theme?: string;
   title?: string;
   unit?: string;
@@ -439,6 +472,7 @@ export interface HttpProxyQueryRequest {
   auth_header_name?: string;
   auth_scheme?: HttpAuthScheme;
   chart_type?: string;
+  auto_compatible?: boolean;
   theme?: string;
   title?: string;
   unit?: string;

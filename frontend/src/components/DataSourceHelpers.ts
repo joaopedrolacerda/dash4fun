@@ -67,11 +67,26 @@ export type WidgetSource =
 
 export type MongoWidgetSource = Extract<WidgetSource, { kind: 'mongodb' }>;
 
+function parseMongoFilter(source: MongoWidgetSource): Record<string, unknown> {
+  if (!source.filterJson?.trim()) return {};
+  try {
+    const parsed = JSON.parse(source.filterJson.trim()) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Filtro MongoDB precisa ser um objeto JSON ({ ... }).');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Filtro MongoDB')) throw err;
+    throw new Error('Filtro JSON inválido. Exemplo: { "status": "pago" } ou {}.');
+  }
+}
+
 export function parseMongoJsonFields(source: MongoWidgetSource): {
   filter?: Record<string, unknown>;
   pipeline?: Record<string, unknown>[];
   sort?: Record<string, unknown>;
 } {
+  const filter = parseMongoFilter(source);
   if (source.mode === 'aggregate') {
     const rawPipe = source.pipelineJson?.trim() || '[]';
     let parsed: unknown;
@@ -83,21 +98,9 @@ export function parseMongoJsonFields(source: MongoWidgetSource): {
     if (!Array.isArray(parsed)) {
       throw new Error('O pipeline de aggregation precisa ser um array JSON ([ ... ]).');
     }
-    return { pipeline: parsed as Record<string, unknown>[] };
-  }
-
-  let filter: Record<string, unknown> = {};
-  if (source.filterJson?.trim()) {
-    try {
-      const parsed = JSON.parse(source.filterJson.trim()) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Filtro MongoDB precisa ser um objeto JSON ({ ... }).');
-      }
-      filter = parsed as Record<string, unknown>;
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Filtro MongoDB')) throw err;
-      throw new Error('Filtro JSON inválido. Exemplo: { "status": "pago" } ou {}.');
-    }
+    // The card filter runs before the pipeline, as in find mode.
+    const stages = parsed as Record<string, unknown>[];
+    return { pipeline: Object.keys(filter).length ? [{ $match: filter }, ...stages] : stages };
   }
 
   let sort: Record<string, unknown> | undefined;
@@ -115,6 +118,14 @@ export function parseMongoJsonFields(source: MongoWidgetSource): {
   }
 
   return { filter, sort };
+}
+
+function exportPipeline(source: MongoWidgetSource) {
+  try {
+    return JSON.stringify(parseMongoJsonFields(source).pipeline);
+  } catch {
+    return source.pipelineJson?.trim() || '[]';
+  }
 }
 
 export const SAMPLE_PUBLIC_HTTP_SOURCE: Extract<WidgetSource, { kind: 'http' }> = {
@@ -517,7 +528,9 @@ export function buildRouteYamlSnippet(
         .join(', ');
       const queryBlock =
         source.mode === 'aggregate'
-          ? `pipeline: ${source.pipelineJson?.trim() || '[]'}`
+          ? `pipeline: ${source.filterJson?.trim() && source.filterJson.trim() !== '{}'
+            ? exportPipeline(source)
+            : source.pipelineJson?.trim() || '[]'}`
           : `filter: ${source.filterJson?.trim() || '{}'}${source.sortJson?.trim() ? `\n    sort: ${source.sortJson.trim()}` : ''}`;
       return `- id: "${id}"
   path: "/charts/${id}"
@@ -542,4 +555,24 @@ export function buildRouteYamlSnippet(
     default:
       return `- id: "${id}"\n  path: "/charts/${id}"\n  method: "POST"\n  source:\n    type: "text"`;
   }
+}
+
+/** Build a read-only preview. The caller commits the pipeline only on field selection. */
+export function expandMongoLists(source: MongoWidgetSource, paths: string[]): MongoWidgetSource {
+  if (!paths.length) return source;
+  const { filter, sort, pipeline } = parseMongoJsonFields(source);
+  const stages = [...(pipeline ?? [])];
+  if (filter && Object.keys(filter).length) stages.push({ $match: filter });
+  if (sort && Object.keys(sort).length) stages.push({ $sort: sort });
+  const limit = Math.min(500, Math.max(1, Math.trunc(source.limit || (pipeline ? 200 : 50))));
+  if (!stages.some((stage) => stage?.$limit != null)) stages.push({ $limit: limit });
+  for (const path of paths) {
+    if (path.split('.').some((part) => !part || part.startsWith('$'))) {
+      throw new Error('Caminho de lista inválido.');
+    }
+    stages.push({ $unwind: '$' + path });
+  }
+  // An existing $limit before $unwind does not bound the number of output rows.
+  stages.push({ $limit: limit });
+  return { ...source, mode: 'aggregate', filterJson: undefined, pipelineJson: JSON.stringify(stages, null, 2) };
 }

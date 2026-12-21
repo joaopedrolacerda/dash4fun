@@ -9,6 +9,7 @@ import {
   PieChart,
   Plus,
   Route,
+  Search,
   Target,
   Type,
   X,
@@ -16,8 +17,12 @@ import {
 import { parseDashboardText, parseTextToChart } from '../api/client';
 import type { ChartSpec } from '../api/types';
 import type { SelectableRoute } from './CustomRoutesStore';
-import type { DashboardWidget } from './DashBuilderView';
-import { QUICK_BLOCK_PRESETS, type QuickBlockPreset } from './DashboardsStore';
+import {
+  QUICK_BLOCK_PRESETS,
+  type ChartFamily,
+  type DashboardWidget,
+  type QuickBlockPreset,
+} from './DashboardsStore';
 import { createDefaultSource, type WidgetSource } from './DataSourceHelpers';
 import { EChartView } from './EChartView';
 import { HttpApiConfigForm, PollIntervalPicker } from './HttpApiConfigForm';
@@ -26,14 +31,32 @@ import { MongoConfigForm, type MongoWidgetSource } from './MongoConfigForm';
 type ModalTab = 'blocks' | 'routes' | 'text';
 type ApiSourceTab = 'http' | 'mongodb' | 'saved';
 
-const PRESET_ICONS: Record<string, React.ReactNode> = {
-  ranking: <BarChart3 size={18} />,
-  evolution: <Activity size={18} />,
-  share: <PieChart size={18} />,
-  kpi: <Target size={18} />,
-  flow: <GitBranch size={18} />,
-  hierarchy: <Layers size={18} />,
-};
+const FAMILY_FILTERS: ('Todos' | ChartFamily)[] = [
+  'Todos',
+  'Séries',
+  'Proporção',
+  'Distribuição',
+  'Fluxo',
+  'Hierarquia',
+  'Indicador',
+];
+
+function getFamilyIcon(family: ChartFamily) {
+  switch (family) {
+    case 'Proporção':
+      return <PieChart size={16} />;
+    case 'Distribuição':
+      return <Activity size={16} />;
+    case 'Fluxo':
+      return <GitBranch size={16} />;
+    case 'Hierarquia':
+      return <Layers size={16} />;
+    case 'Indicador':
+      return <Target size={16} />;
+    default:
+      return <BarChart3 size={16} />;
+  }
+}
 
 interface AddBlockModalProps {
   routes: SelectableRoute[];
@@ -53,8 +76,11 @@ export function AddBlockModal({
   onClose,
 }: AddBlockModalProps) {
   const [tab, setTab] = useState<ModalTab>(initialTab);
+  const [familyFilter, setFamilyFilter] = useState<'Todos' | ChartFamily>('Todos');
+  const [blockSearch, setBlockSearch] = useState('');
+
   const [apiSourceTab, setApiSourceTab] = useState<ApiSourceTab>(
-    routes.length === 0 ? 'http' : 'saved',
+    routes.length === 0 ? 'http' : 'http',
   );
   const [selectedRouteId, setSelectedRouteId] = useState<string>(routes[0]?.id ?? '');
   const [routeTitle, setRouteTitle] = useState('');
@@ -80,6 +106,18 @@ export function AddBlockModal({
 
   const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? routes[0];
 
+  const filteredBlocks = QUICK_BLOCK_PRESETS.filter((p) => {
+    const matchFamily = familyFilter === 'Todos' || p.family === familyFilter;
+    const q = blockSearch.trim().toLowerCase();
+    const matchQuery =
+      !q ||
+      p.label.toLowerCase().includes(q) ||
+      p.desc.toLowerCase().includes(q) ||
+      p.chartOverride.toLowerCase().includes(q) ||
+      p.chartOverride.replaceAll('-', '').includes(q.replace(/[ -]/g, ''));
+    return matchFamily && matchQuery;
+  });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -99,7 +137,7 @@ export function AddBlockModal({
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const spec = await parseTextToChart({ text: firstBlock, theme });
+        const spec = await parseTextToChart({ text: firstBlock, theme, auto_compatible: true });
         if (!cancelled) {
           setPreviewSpec(spec);
           setPreviewError(null);
@@ -138,7 +176,7 @@ export function AddBlockModal({
       refreshIntervalSec: routeInterval > 0 ? routeInterval : undefined,
       span: 1,
     };
-    onAddWidgets([widget]);
+    onAddWidgets([widget], { openDrawerForId: widget.id });
     onClose();
   };
 
@@ -152,7 +190,7 @@ export function AddBlockModal({
       refreshIntervalSec: httpInterval > 0 ? httpInterval : undefined,
       span: 1,
     };
-    onAddWidgets([widget]);
+    onAddWidgets([widget], { openDrawerForId: widget.id });
     onClose();
   };
 
@@ -166,7 +204,7 @@ export function AddBlockModal({
       refreshIntervalSec: mongoInterval > 0 ? mongoInterval : undefined,
       span: 1,
     };
-    onAddWidgets([widget]);
+    onAddWidgets([widget], { openDrawerForId: widget.id });
     onClose();
   };
 
@@ -203,7 +241,7 @@ export function AddBlockModal({
           <div>
             <h3>Adicionar Gráfico</h3>
             <p className="muted">
-              Escolha um bloco pronto (1 clique), conecte uma rota da API ou cole dados em texto.
+              Escolha um dos {QUICK_BLOCK_PRESETS.length} tipos de gráfico, conecte uma fonte real ou cole seus dados.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar">
@@ -217,44 +255,69 @@ export function AddBlockModal({
             className={`seg-btn ${tab === 'blocks' ? 'seg-btn-active' : ''}`}
             onClick={() => setTab('blocks')}
           >
-            <BarChart3 size={14} /> Blocos Prontos
+            <BarChart3 size={14} /> Escolher Gráfico ({QUICK_BLOCK_PRESETS.length})
           </button>
           <button
             type="button"
             className={`seg-btn ${tab === 'routes' ? 'seg-btn-active' : ''}`}
             onClick={() => setTab('routes')}
           >
-            <Route size={14} /> Conectar Rota / API ({routes.length})
+            <Route size={14} /> Conectar Fonte (API / MongoDB)
           </button>
           <button
             type="button"
             className={`seg-btn ${tab === 'text' ? 'seg-btn-active' : ''}`}
             onClick={() => setTab('text')}
           >
-            <Type size={14} /> Colar Texto / Dados
+            <Type size={14} /> Colar Dados (CSV / Texto)
           </button>
         </div>
 
         {tab === 'blocks' && (
-          <div className="quick-blocks-grid">
-            {QUICK_BLOCK_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="quick-block-card"
-                onClick={() => handlePickPreset(preset)}
-              >
-                <div className="quick-block-icon">{PRESET_ICONS[preset.id]}</div>
-                <div className="quick-block-copy">
-                  <strong>{preset.label}</strong>
-                  <span>{preset.desc}</span>
-                </div>
-                <span className="quick-block-cta">
-                  <Plus size={14} />
-                </span>
-              </button>
-            ))}
-          </div>
+          <>
+            <div className="add-modal-toolbar">
+              <div className="tpl-filter-bar">
+                {FAMILY_FILTERS.map((fam) => (
+                  <button
+                    key={fam}
+                    type="button"
+                    className={`tpl-chip ${familyFilter === fam ? 'tpl-chip-active' : ''}`}
+                    onClick={() => setFamilyFilter(fam)}
+                  >
+                    {fam}
+                  </button>
+                ))}
+              </div>
+              <label className="search-input-wrap">
+                <Search size={13} />
+                <input
+                  value={blockSearch}
+                  onChange={(e) => setBlockSearch(e.target.value)}
+                  placeholder="Filtrar gráfico..."
+                />
+              </label>
+            </div>
+
+            <div className="quick-blocks-grid">
+              {filteredBlocks.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="quick-block-card"
+                  onClick={() => handlePickPreset(preset)}
+                >
+                  <div className="quick-block-icon">{getFamilyIcon(preset.family)}</div>
+                  <div className="quick-block-copy">
+                    <strong>{preset.label}</strong>
+                    <span>{preset.desc}</span>
+                  </div>
+                  <span className="quick-block-cta">
+                    <Plus size={14} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
         )}
 
         {tab === 'routes' && (
@@ -291,7 +354,7 @@ export function AddBlockModal({
                     className="qve-title-input"
                     value={httpTitle}
                     onChange={(e) => setHttpTitle(e.target.value)}
-                    placeholder="Ex: Preços ao vivo"
+                    placeholder="Ex: Métricas da API"
                   />
                 </label>
 
@@ -433,23 +496,21 @@ export function AddBlockModal({
         {tab === 'text' && (
           <div className="modal-text-split">
             <div className="modal-text-left">
-              <div className="template-strip">
-                {QUICK_BLOCK_PRESETS.slice(0, 4).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="tpl-chip"
-                    onClick={() => setRawText(p.text)}
-                  >
-                    + {p.label}
-                  </button>
-                ))}
-              </div>
+              <details className="examples-disclosure">
+                <summary>Ver formato aceito</summary>
+                <div className="examples-disclosure-body muted" style={{ fontSize: 11.5 }}>
+                  <div><code>Item A: 40</code> / <code>Item B: 65</code> (simples)</div>
+                  <div><code>series: S1, S2</code> + <code>Jan: 10 | 20</code> (multi-série)</div>
+                  <div><code>Origem -&gt; Destino: 100</code> (Sankey)</div>
+                  <div><code>A &gt; B: 10</code> (Treemap/Sunburst)</div>
+                  <div>Separe vários gráficos com <code>---</code></div>
+                </div>
+              </details>
               <textarea
                 className="text-editor modal-text-area"
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
-                placeholder={'Cole frases, CSV ou tabela Markdown.\nSepare vários gráficos com ---'}
+                placeholder={'Cole seus dados em CSV, tabela Markdown ou formato simples.\nExemplo:\nJan: 120\nFev: 150\nMar: 190'}
                 spellCheck={false}
                 autoFocus
               />
@@ -476,7 +537,7 @@ export function AddBlockModal({
                 />
               ) : (
                 <div className="empty-card modal-preview-empty">
-                  Digite ou escolha um exemplo para visualizar o gráfico aqui.
+                  Cole seus dados ao lado para visualizar o gráfico aqui.
                 </div>
               )}
             </div>

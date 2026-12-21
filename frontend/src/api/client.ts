@@ -17,9 +17,11 @@ import type {
   RoutesListResponse,
   SecretResolverStatusResponse,
   TypesCatalogResponse,
+  MongoValuesRequest,
+  MongoValuesResponse,
 } from './types';
 
-const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+const envBase = (import.meta.env?.VITE_API_BASE_URL as string | undefined) ?? '';
 export const API_BASE = envBase.replace(/\/$/, '');
 
 async function parseErrorMessage(res: Response): Promise<string> {
@@ -50,14 +52,31 @@ export async function fetchRoutes(): Promise<RoutesListResponse> {
   return (await res.json()) as RoutesListResponse;
 }
 
-export async function parseTextToChart(payload: ParseRequestPayload): Promise<ChartSpec> {
+export async function parseTextToChart(payload: ParseRequestPayload, signal?: AbortSignal): Promise<ChartSpec> {
   const res = await fetch(`${API_BASE}/api/parse`, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(await parseErrorMessage(res));
   return (await res.json()) as ChartSpec;
+}
+
+export async function previewSeries(spec: ChartSpec, chartType: string): Promise<ChartSpec> {
+  const res = await fetch(`${API_BASE}/api/preview-series`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      data: spec.data,
+      chart_type: chartType,
+      title: spec.title,
+      theme: spec.theme,
+      style: spec.applied_style,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return res.json();
 }
 
 export async function parseDashboardText(
@@ -68,7 +87,7 @@ export async function parseDashboardText(
   const res = await fetch(`${API_BASE}/api/parse-dashboard`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, theme, max_points }),
+    body: JSON.stringify({ text, theme, max_points, auto_compatible: true }),
   });
   if (!res.ok) throw new Error(await parseErrorMessage(res));
   return (await res.json()) as DashboardParseResponse;
@@ -146,8 +165,10 @@ export async function fetchMongoStatus(): Promise<MongoStatusResponse> {
 
 export async function fetchMongoCollections(
   req: MongoCollectionsRequest,
+  signal?: AbortSignal,
 ): Promise<MongoCollectionsResponse> {
   const res = await fetch(`${API_BASE}/api/sources/mongodb/collections`, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
@@ -157,10 +178,25 @@ export async function fetchMongoCollections(
   return (await res.json()) as MongoCollectionsResponse;
 }
 
+/** Filter values: all of them for indexed fields, a random sample of the collection otherwise. */
+export async function fetchMongoValues(req: MongoValuesRequest, signal?: AbortSignal): Promise<MongoValuesResponse> {
+  const res = await fetch(`${API_BASE}/api/sources/mongodb/values`, {
+    signal,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res));
+  return (await res.json()) as MongoValuesResponse;
+}
+
 export async function inspectMongoSource(
   req: MongoInspectRequest,
+  signal?: AbortSignal,
 ): Promise<MongoInspectResponse> {
   const res = await fetch(`${API_BASE}/api/sources/mongodb/inspect`, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
@@ -170,15 +206,31 @@ export async function inspectMongoSource(
   return (await res.json()) as MongoInspectResponse;
 }
 
-export async function queryMongoToChart(req: MongoQueryRequest): Promise<ChartSpec> {
-  const res = await fetch(`${API_BASE}/api/sources/mongodb/query`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-    cache: 'no-store',
-  });
-  if (!res.ok) throw new Error(await parseErrorMessage(res));
-  return (await res.json()) as ChartSpec;
+export async function queryMongoToChart(req: MongoQueryRequest, signal?: AbortSignal): Promise<ChartSpec> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timer = globalThis.setTimeout(cancel, 45_000);
+  try {
+    const res = await fetch(`${API_BASE}/api/sources/mongodb/query`, {
+      signal: controller.signal,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    return (await res.json()) as ChartSpec;
+  } catch (err) {
+    if (controller.signal.aborted && !signal?.aborted) {
+      throw new Error('O MongoDB não respondeu em 45 s. Verifique a conexão ou aplique um filtro.');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 export async function fetchSecretsStatus(): Promise<SecretResolverStatusResponse> {

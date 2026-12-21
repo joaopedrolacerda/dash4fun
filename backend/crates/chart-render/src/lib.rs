@@ -120,6 +120,7 @@ mod tests {
         let renderer = test_renderer();
 
         let cases = [
+            "big-number\nPedidos: 12840",
             "Q1: 120\nQ2: 185\nQ3: 152",
             "Tráfego -> Site: 500\nSite -> Compra: 80",
             "Empresa > Tech > Backend: 12\nEmpresa > Design: 5",
@@ -134,6 +135,9 @@ mod tests {
 
             let svg_bytes = renderer.render(&spec, "svg", 640, 360).unwrap();
             let svg = String::from_utf8(svg_bytes).unwrap();
+            if input.starts_with("big-number") {
+                assert!(svg.contains(">12.840</text>"));
+            }
             assert!(svg.starts_with("<svg"), "SVG inválido para '{input}'");
             assert!(svg.ends_with("</svg>"), "SVG incompleto para '{input}'");
 

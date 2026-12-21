@@ -13,6 +13,12 @@ export const SAMPLE_TEMPLATES: SampleTemplate[] = [
     text: 'Gráfico de linha de receita: em janeiro foi R$ 10 mil, fevereiro 14,5k e março chegou a 22 mil.',
   },
   {
+    id: 'big-number',
+    label: 'Big Number',
+    shape: 'Metric',
+    text: 'big-number "Pedidos"\nPedidos: 12840',
+  },
+  {
     id: 'dsl-bars',
     label: 'Vendas (DSL)',
     shape: 'Series',

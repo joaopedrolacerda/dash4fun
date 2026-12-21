@@ -570,7 +570,7 @@ pub fn fold_pt(s: &str) -> String {
         .collect()
 }
 
-/// Mapeia palavras-chave PT/EN para o `id` canônico de um dos 34 gráficos.
+/// Mapeia palavras-chave PT/EN para o `id` canônico de um dos 35 gráficos.
 pub fn match_chart_keyword(raw: &str) -> Option<String> {
     let k = fold_pt(raw.trim());
     let k = k.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != ' ' && c != '%');
@@ -606,6 +606,7 @@ pub fn match_chart_keyword(raw: &str) -> Option<String> {
         "treemap" | "mapa de arvore" | "blocos" => "treemap",
         "sunburst" | "explosao solar" => "sunburst",
         "arvore" | "tree" | "organograma" | "hierarquia" => "tree",
+        "big-number" | "big number" | "bignumber" | "numero grande" => "big-number",
         "gauge" | "velocimetro" | "medidor" => "gauge",
         "progresso" | "progress" | "progress-ring" | "anel de progresso" | "kpi" => "progress-ring",
         "bullet" | "meta" | "alvo" | "target" => "bullet",

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Move,
   Check,
   Copy,
   Download,
   Eye,
-  GripVertical,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -22,15 +22,20 @@ import {
 import {
   fetchRouteSpec,
   parseTextToChart,
+  previewSeries,
   queryHttpProxyToChart,
   queryMongoToChart,
 } from '../api/client';
 import type { ChartSpec } from '../api/types';
+import { CardDragHandle } from './CardDragHandle';
+import { CardLayoutControls, HeightHandle, WidthHandle } from './CardLayoutControls';
+import { chartColumns, chartHeight, layoutRows, moveCard, MIN_HEIGHT, reorderCards, widthPatch } from './DashboardLayout';
 import { AddBlockModal } from './AddBlockModal';
 import type { SelectableRoute } from './CustomRoutesStore';
 import {
   DASHBOARD_TEMPLATES,
   parseImportedDashboardJson,
+  isChatExample,
   type DashboardRecord,
   type DashboardWidget,
 } from './DashboardsStore';
@@ -92,6 +97,7 @@ async function resolveHttpSourceToChart(
       auth_secret_ref: src.authSecretRef?.trim() || undefined,
       auth_header_name: src.authHeaderName?.trim() || 'Authorization',
       auth_scheme: src.authScheme ?? 'Bearer',
+      auto_compatible: true,
       chart_type: w.chartOverride || defaultChartOverride,
       theme,
       title: w.title,
@@ -103,6 +109,7 @@ async function resolveHttpSourceToChart(
   const dsl = await fetchHttpSourceAsDsl(src, w.title);
   return await parseTextToChart({
     text: dsl,
+    auto_compatible: true,
     chart_type: w.chartOverride || defaultChartOverride,
     theme,
     title: w.title,
@@ -115,6 +122,7 @@ async function resolveMongoSourceToChart(
   src: Extract<WidgetSource, { kind: 'mongodb' }>,
   w: DashboardWidget,
   theme: string,
+  signal?: AbortSignal,
   defaultChartOverride?: string,
 ): Promise<ChartSpec> {
   const parsed = parseMongoJsonFields(src);
@@ -133,12 +141,13 @@ async function resolveMongoSourceToChart(
     limit: src.limit,
     label_field: src.labelField.trim() || '_id',
     value_fields: valueFields.length > 0 ? valueFields : ['value'],
+    auto_compatible: true,
     chart_type: w.chartOverride || defaultChartOverride,
     theme,
     title: w.title,
     style: hasCustomStyle(w.style) ? w.style : undefined,
     transforms: w.transforms && w.transforms.length > 0 ? w.transforms : undefined,
-  });
+  }, signal);
 }
 
 function formatTimeHHMMSS(epochMs?: number): string {
@@ -193,6 +202,16 @@ export function DashBuilderView({
   const [titleDraft, setTitleDraft] = useState(dashboard.name);
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [layoutId, setLayoutId] = useState<string | null>(null);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 980px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 980px)');
+    const sync = () => setCompact(media.matches);
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+  const rows = layoutRows(widgets, compact);
+
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
@@ -206,7 +225,7 @@ export function DashBuilderView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const inFlightRef = useRef<Set<string>>(new Set());
+  const inFlightRef = useRef(new Map<string, AbortController>());
   const widgetsRef = useRef<DashboardWidget[]>(widgets);
   const lastUpdatedRef = useRef<Record<string, number>>({});
 
@@ -254,7 +273,7 @@ export function DashBuilderView({
   };
 
   const resolveWidgetSpec = useCallback(
-    async (w: DashboardWidget): Promise<ChartSpec> => {
+    async (w: DashboardWidget, signal?: AbortSignal): Promise<ChartSpec> => {
       const rId = resolveWidgetRouteId(w);
       if (rId) {
         const routeDef = routes.find((r) => r.id === rId);
@@ -263,6 +282,7 @@ export function DashBuilderView({
             if (w.text.trim()) {
               return await parseTextToChart({
                 text: w.text,
+                auto_compatible: true,
                 chart_type: w.chartOverride || (routeDef.defaultChart !== 'auto' ? routeDef.defaultChart : undefined),
                 theme,
                 title: w.title,
@@ -282,12 +302,14 @@ export function DashBuilderView({
               routeDef.customSource,
               w,
               theme,
+              signal,
               routeDef.defaultChart !== 'auto' ? routeDef.defaultChart : undefined,
             );
           }
           if (w.text.trim()) {
             return await parseTextToChart({
               text: w.text,
+              auto_compatible: true,
               chart_type: w.chartOverride,
               theme,
               title: w.title,
@@ -313,6 +335,7 @@ export function DashBuilderView({
           if (ephemeralText) {
             return await parseTextToChart({
               text: ephemeralText,
+              auto_compatible: true,
               chart_type: w.chartOverride ?? routeSpec.chart_type,
               theme,
               title: w.title ?? routeSpec.title,
@@ -329,11 +352,12 @@ export function DashBuilderView({
       }
 
       if (w.source?.kind === 'mongodb') {
-        return await resolveMongoSourceToChart(w.source, w, theme);
+        return await resolveMongoSourceToChart(w.source, w, theme, signal);
       }
 
       return await parseTextToChart({
         text: w.text,
+        auto_compatible: true,
         chart_type: w.chartOverride,
         theme,
         title: w.title,
@@ -346,62 +370,79 @@ export function DashBuilderView({
 
   const refreshSingleWidget = useCallback(
     async (w: DashboardWidget) => {
-      if (inFlightRef.current.has(w.id)) return;
-      inFlightRef.current.add(w.id);
+      const running = inFlightRef.current;
+      if (running.has(w.id)) return;
+      const controller = new AbortController();
+      running.set(w.id, controller);
       setLoadingById((prev) => ({ ...prev, [w.id]: true }));
-      try {
-        const spec = await resolveWidgetSpec(w);
-        setSpecsById((prev) => ({ ...prev, [w.id]: spec }));
-        setErrorsById((prev) => {
-          if (!(w.id in prev)) return prev;
-          const next = { ...prev };
-          delete next[w.id];
-          return next;
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erro ao atualizar widget';
-        setErrorsById((prev) => ({ ...prev, [w.id]: msg }));
-      } finally {
-        const now = Date.now();
-        lastUpdatedRef.current[w.id] = now;
-        setLastUpdatedById((prev) => ({ ...prev, [w.id]: now }));
-        inFlightRef.current.delete(w.id);
+      setErrorsById((prev) => ({ ...prev, [w.id]: '' }));
+      const finish = () => {
+        running.delete(w.id);
+        lastUpdatedRef.current[w.id] = Date.now();
         setLoadingById((prev) => ({ ...prev, [w.id]: false }));
+      };
+      const fail = (message: string) => {
+        setErrorsById((prev) => ({ ...prev, [w.id]: message }));
+        finish();
+      };
+      try {
+        const spec = await resolveWidgetSpec(w, controller.signal);
+        if (controller.signal.aborted) return;
+        setSpecsById((prev) => ({ ...prev, [w.id]: spec }));
+        const now = Date.now();
+        setLastUpdatedById((prev) => ({ ...prev, [w.id]: now }));
+        finish();
+      } catch (err) {
+        if (!controller.signal.aborted) fail(err instanceof Error ? err.message : 'Erro ao atualizar gráfico');
       }
     },
     [resolveWidgetSpec],
   );
 
+  // Only reload the card whose query changed. Layout and sibling edits keep running requests.
+  const loadedKeys = useRef(new Map<string, string>());
   useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      const nextSpecs: Record<string, ChartSpec> = {};
-      const nextErrors: Record<string, string> = {};
-      const nowStamps: Record<string, number> = {};
-      await Promise.all(
-        widgets.map(async (w) => {
-          try {
-            nextSpecs[w.id] = await resolveWidgetSpec(w);
-          } catch (err) {
-            nextErrors[w.id] = err instanceof Error ? err.message : 'Erro ao carregar widget';
-          } finally {
-            nowStamps[w.id] = Date.now();
-          }
-        }),
-      );
-      if (!cancelled) {
-        setSpecsById(nextSpecs);
-        setErrorsById(nextErrors);
-        lastUpdatedRef.current = { ...lastUpdatedRef.current, ...nowStamps };
-        setLastUpdatedById((prev) => ({ ...prev, ...nowStamps }));
+    const running = inFlightRef.current;
+    const keys = loadedKeys.current;
+    return () => {
+      for (const controller of running.values()) controller.abort();
+      running.clear();
+      keys.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const keys = loadedKeys.current;
+    const running = inFlightRef.current;
+    const pending = new Map<string, string>();
+    for (const widget of widgets) {
+      const { span: _span, height: _height, columns: _columns, ...content } = widget;
+      const routeId = resolveWidgetRouteId(widget);
+      const route = routeId && routes.find((r) => r.id === routeId);
+      pending.set(content.id, JSON.stringify([dashboard.id, theme, content, route, refreshTick]));
+    }
+    for (const [id, key] of keys) {
+      if (key === pending.get(id)) continue;
+      running.get(id)?.abort();
+      running.delete(id);
+      keys.delete(id);
+      delete lastUpdatedRef.current[id];
+      setSpecsById((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setErrorsById((prev) => ({ ...prev, [id]: '' }));
+    }
+    const timer = window.setTimeout(() => {
+      for (const w of widgets) {
+        if (keys.has(w.id)) continue;
+        keys.set(w.id, pending.get(w.id)!);
+        void refreshSingleWidget(w);
       }
     }, 180);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [widgets, resolveWidgetSpec, refreshTick]);
+    return () => window.clearTimeout(timer);
+  }, [widgets, routes, dashboard.id, theme, refreshTick, refreshSingleWidget]);
 
   const activePollingCount = widgets.filter(
     (w) => isApiWidget(w) && (w.refreshIntervalSec ?? 0) > 0,
@@ -414,7 +455,7 @@ export function DashBuilderView({
       const now = Date.now();
       for (const w of widgetsRef.current) {
         const sec = w.refreshIntervalSec ?? 0;
-        if (!isApiWidget(w) || sec <= 0) continue;
+        if (!isApiWidget(w) || sec <= 0 || !loadedKeys.current.has(w.id)) continue;
         const last = lastUpdatedRef.current[w.id] ?? 0;
         if (last === 0) {
           lastUpdatedRef.current[w.id] = now;
@@ -470,10 +511,7 @@ export function DashBuilderView({
     const toIdx = widgets.findIndex((w) => w.id === targetId);
     if (fromIdx < 0 || toIdx < 0) return;
 
-    const next = [...widgets];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    commitWidgets(next);
+    commitWidgets(reorderCards(widgets, fromIdx, toIdx));
     setDraggedId(null);
     setDropTargetId(null);
   };
@@ -605,6 +643,7 @@ export function DashBuilderView({
               className={`seg-btn ${presentMode ? 'seg-btn-active' : ''}`}
               onClick={() => {
                 setPresentMode(true);
+                setLayoutId(null);
                 setEditingId(null);
                 setMoreMenuOpen(false);
               }}
@@ -756,10 +795,11 @@ export function DashBuilderView({
         </div>
       ) : (
         <div className={`dash-grid ${presentMode ? 'dash-grid-present' : ''}`}>
-          {widgets.map((w) => {
+          {widgets.map((w, index) => {
             const spec = specsById[w.id];
             const err = errorsById[w.id];
-            const kpis = spec ? computeKpiStats(spec.data) : [];
+            const example = isChatExample(w);
+            const kpis = !example && spec && spec.chart_type !== 'big-number' ? computeKpiStats(spec.data) : [];
             const activeRouteId = resolveWidgetRouteId(w);
             const activeRoute = activeRouteId
               ? routes.find((r) => r.id === activeRouteId)
@@ -780,8 +820,8 @@ export function DashBuilderView({
                 : isDirectHttp
                   ? 'HTTP API'
                   : isDirectMongo && w.source?.kind === 'mongodb'
-                    ? `MongoDB: ${w.source.collection || w.source.database || 'db'}`
-                    : 'Manual';
+                    ? `MongoDB: ${w.source.database}.${w.source.collection}`
+                    : example ? 'Exemplo do chat' : 'Manual';
 
             const sourceBadgeTitle =
               isDirectHttp && w.source?.kind === 'http'
@@ -793,8 +833,14 @@ export function DashBuilderView({
             return (
               <div
                 key={w.id}
+                data-card-index={index}
+                style={{ gridColumn: compact ? '1 / -1' : `span var(--drag-columns, ${chartColumns(w)})` }}
                 draggable={!presentMode}
-                onDragStart={() => !presentMode && setDraggedId(w.id)}
+                onDragStart={(event) => {
+                  if (presentMode) return;
+                  event.dataTransfer.setData('text/plain', w.id);
+                  setDraggedId(w.id);
+                }}
                 onDragEnd={() => {
                   setDraggedId(null);
                   setDropTargetId(null);
@@ -815,7 +861,6 @@ export function DashBuilderView({
                 className={[
                   'panel',
                   'dash-card',
-                  w.span === 2 ? 'dash-span-2' : '',
                   isSelected ? 'dash-card-selected' : '',
                   isDropTarget ? 'dash-card-drop-target' : '',
                 ]
@@ -830,9 +875,15 @@ export function DashBuilderView({
                 >
                   <div className="dash-card-title">
                     {!presentMode && (
-                      <span className="drag-handle" title="Arraste para reordenar">
-                        <GripVertical size={14} />
-                      </span>
+                      <CardDragHandle
+                        index={index}
+                        title={w.title || spec?.title || spec?.chart_name || 'Gráfico'}
+                        onTarget={(target) => setDropTargetId(target === null ? null : widgets[target]?.id)}
+                        onDrop={(target) => {
+                          if (widgets[target]) commitWidgets(reorderCards(widgets, index, target));
+                        }}
+                        onMove={(direction) => commitWidgets(moveCard(widgets, index, direction, compact))}
+                      />
                     )}
                     <strong>{w.title || spec?.title || spec?.chart_name || 'Gráfico'}</strong>
                     <span
@@ -863,11 +914,17 @@ export function DashBuilderView({
 
                   {!presentMode && (
                     <div className="dash-card-actions dash-card-actions-hover">
+                      <button type="button" className="icon-btn" title="Tamanho e posição"
+                        aria-label="Tamanho e posição" aria-expanded={layoutId === w.id}
+                        onClick={() => setLayoutId(layoutId === w.id ? null : w.id)}>
+                        <Move size={15} />
+                      </button>
                       {cardIsApi && (
                         <button
                           type="button"
                           className="icon-btn"
                           onClick={() => void refreshSingleWidget(w)}
+                          disabled={isLoading}
                           title={`Atualizar agora (última: ${formatTimeHHMMSS(lastUpdated)})`}
                         >
                           <RefreshCw size={13} className={isLoading ? 'spin' : ''} />
@@ -892,8 +949,8 @@ export function DashBuilderView({
                       <button
                         type="button"
                         className="icon-btn"
-                        onClick={() => patchWidget(w.id, { span: w.span === 2 ? 1 : 2 })}
-                        title={w.span === 2 ? 'Reduzir para 1 coluna' : 'Expandir para 2 colunas'}
+                        onClick={() => patchWidget(w.id, widthPatch(w.span === 2 ? 6 : 12))}
+                        title={w.span === 2 ? 'Reduzir para 50%' : 'Expandir para 100%'}
                       >
                         {w.span === 2 ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                       </button>
@@ -909,18 +966,64 @@ export function DashBuilderView({
                   )}
                 </div>
 
+                {!presentMode && layoutId === w.id && (
+                  <CardLayoutControls
+                    widget={w}
+                    first={index === 0}
+                    last={index === widgets.length - 1}
+                    firstRow={rows[0].includes(index)}
+                    lastRow={rows[rows.length - 1].includes(index)}
+                    onPatch={(layout) => patchWidget(w.id, layout)}
+                    onMove={(direction) => {
+                      commitWidgets(moveCard(widgets, index, direction, compact));
+                      requestAnimationFrame(() => {
+                        document.querySelector('.card-layout')?.scrollIntoView({ block: 'nearest' });
+                      });
+                    }}
+                    onClose={() => setLayoutId(null)}
+                  />
+                )}
+
+                {example && (
+                  <div className="error-banner">Dados fictícios do assistente. Este gráfico não consulta uma base.</div>
+                )}
                 {err ? (
-                  <div className="error-banner">{err}</div>
+                  <div className="error-banner" role="alert">
+                    {err}{' '}
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={isLoading}
+                      onClick={() => void refreshSingleWidget(w)}>Tentar novamente</button>
+                  </div>
                 ) : spec ? (
                   <div className="dash-chart-box">
+                    {w.title && spec.diagnostics.parser_id === 'mongo_categories' && (
+                      <small className="muted">{spec.diagnostics.warnings[spec.diagnostics.warnings.length - 1]}</small>
+                    )}
                     <EChartView
                       option={spec.option}
                       numberFormat={spec.applied_style?.number_format}
-                      height={presentMode ? 300 : 265}
+                      height={`var(--drag-height, ${chartHeight(w.height, presentMode)}px)`}
+                      minHeight={MIN_HEIGHT}
                     />
                   </div>
                 ) : (
-                  <div className="empty-card">Carregando gráfico...</div>
+                  <div className="empty-card" role="status">
+                    {isDirectMongo ? 'Consultando o MongoDB…' : 'Carregando gráfico...'}
+                    {isLoading && (isDirectMongo || activeRoute?.customSource?.kind === 'mongodb') && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                        inFlightRef.current.get(w.id)?.abort();
+                        inFlightRef.current.delete(w.id);
+                        lastUpdatedRef.current[w.id] = Infinity;
+                        setLoadingById((prev) => ({ ...prev, [w.id]: false }));
+                        setErrorsById((prev) => ({ ...prev, [w.id]: 'Consulta cancelada.' }));
+                      }}>Cancelar consulta</button>
+                    )}
+                  </div>
+                )}
+                {!presentMode && !compact && (
+                  <WidthHandle columns={chartColumns(w)} onSave={(value) => patchWidget(w.id, widthPatch(value))} />
+                )}
+                {!presentMode && spec && !err && (
+                  <HeightHandle height={chartHeight(w.height)} onSave={(height) => patchWidget(w.id, { height })} />
                 )}
               </div>
             );
@@ -952,8 +1055,16 @@ export function DashBuilderView({
 
       {editingWidget && !presentMode && (
         <WidgetEditorDrawer
+          key={editingWidget.id}
           widget={editingWidget}
-          spec={specsById[editingWidget.id] ?? null}
+          error={errorsById[editingWidget.id]}
+          onPreviewChart={(chartOverride) => {
+            const current = specsById[editingWidget.id];
+            return current?.data.shape === 'series' && !(current.diagnostics.downsampled && chartOverride === 'big-number')
+              ? previewSeries(current, chartOverride)
+              : resolveWidgetSpec({ ...editingWidget, chartOverride });
+          }}
+          spec={errorsById[editingWidget.id] ? null : specsById[editingWidget.id] ?? null}
           routes={routes}
           lastUpdatedAt={lastUpdatedById[editingWidget.id]}
           isRefreshing={Boolean(loadingById[editingWidget.id])}

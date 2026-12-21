@@ -180,6 +180,8 @@ pub struct GenerateOptions {
     #[serde(default)]
     pub chart_type: Option<String>,
     #[serde(default)]
+    pub auto_compatible: bool,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
@@ -295,4 +297,6 @@ pub struct ThemeTokens {
 pub struct ChartBuildInput<'a> {
     pub title: Option<&'a str>,
     pub data: &'a CanonicalData,
+    /// Total of a single measure before visual downsampling, after transformations.
+    pub original_total: Option<f64>,
 }

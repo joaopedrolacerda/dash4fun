@@ -14,7 +14,7 @@
 3. **Frontend TypeScript + React + Vite + Apache ECharts (Fase 3):** consome o `ChartSpec.option` produzido pelo Rust e oferece o Studio interativo + rota `/embed/:route` leve para `<iframe>`.
 4. **Zig apenas para cross-compile (opcional):** código do backend é **100% Rust** (sem FFI Zig/`unsafe`). Em produção, pode-se usar `cargo-zigbuild` (`zig cc`) apenas como linker/cross-compiler para gerar binários Linux (`x86_64` / `ARM64` para Cloud Run/GKE) a partir do Windows.
 5. **Base Totalmente Plugável:** 6 traits `Send + Sync` em `chart-core::traits`. Novas fontes, parsers, gráficos, temas, estratégias de auth e renderizadores devem ser adicionados via plugin, sem quebrar o núcleo.
-6. **Alta Variedade de Gráficos:** **5 Data Shapes canônicos** destravam **34 tipos de gráficos** sem multiplicar parsers.
+6. **Alta Variedade de Gráficos:** **5 Data Shapes canônicos** destravam **35 tipos de gráficos** sem multiplicar parsers.
 
 ---
 
@@ -61,10 +61,10 @@ text2chart/
 │   │   └── routes.yaml          # Rotas declarativas configuráveis (source, chart, auth, cache)
 │   └── crates/
 │       ├── chart-core/          # [Fase 1] 5 Data Shapes, Lexer PT/EN, 7 Parsers, LTTB, Agregações, Inferência, 6 Traits
-│       ├── chart-plugins/       # [Fase 1] 34 ChartPlugins (Apache ECharts option) + 4 ThemePlugins
+│       ├── chart-plugins/       # [Fase 1] 35 ChartPlugins (Apache ECharts option) + 5 ThemePlugins
 │       ├── chart-cli/           # [Fase 1] CLI (types, demo, parse, bench-lttb)
 │       ├── chart-auth/          # [Fase 2] JWT HS256 puro Rust, locked_params, ApiKey, OriginAllowlist, CSP/Referrer helpers
-│       ├── chart-render/        # [Fase 2] NativeSvgRenderer (SVG p/ todos os 34 tipos + PNG via resvg)
+│       ├── chart-render/        # [Fase 2] NativeSvgRenderer (SVG p/ todos os 35 tipos + PNG via resvg)
 │       ├── chart-api/           # [Fase 2] Servidor Axum 0.8, routes.yaml, cache moka, /api/embed/token, /embed/{route_id}
 │       ├── chart-sources/       # [Planejado - Fase 4] HTTP/REST, GCP (BigQuery/Firestore/Cloud SQL/GCS), MCP Client
 │       └── chart-mcp/           # [Planejado - Fase 4] MCP Server opcional
@@ -130,13 +130,13 @@ Todos os plugins implementam traits `Send + Sync`:
 4. `Hierarchy` (`HierarchyData`): `roots[{ name, value?, children[] }]`, `unit?`.
 5. `Metric` (`MetricData`): `items[{ label, value, min, max, target?, unit? }]`.
 
-### Os 34 Chart IDs (`chart-plugins`)
+### Os 35 Chart IDs (`chart-plugins`)
 - **Séries (13):** `bar`, `bar-horizontal`, `bar-stacked`, `bar-stacked-100`, `lollipop`, `waterfall`, `line`, `spline`, `step-line`, `area`, `area-stacked`, `combo`, `pareto`.
 - **Proporção (6):** `pie`, `donut`, `semi-donut`, `rose`, `funnel`, `radar`.
 - **Distribuição (7):** `histogram`, `boxplot`, `scatter`, `bubble`, `heatmap`, `calendar-heatmap`, `candlestick`.
 - **Fluxo (2):** `sankey`, `graph`.
 - **Hierarquia (3):** `treemap`, `sunburst`, `tree`.
-- **Indicador (3):** `gauge`, `progress-ring`, `bullet`.
+- **Indicador (4):** `big-number`, `gauge`, `progress-ring`, `bullet`.
 
 ### Os 4 Temas
 `default`, `corporate`, `dark`, `minimal-print`.
@@ -167,7 +167,7 @@ Todos os plugins implementam traits `Send + Sync`:
 | Método | Rota | Auth | Descrição |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Pública | Status do servidor e contagem de rotas carregadas. |
-| `GET` | `/api/types` | Pública | Catálogo dos 34 gráficos, 4 temas e 7 parsers registrados. |
+| `GET` | `/api/types` | Pública | Catálogo dos 35 gráficos, 5 temas e 8 parsers registrados. |
 | `GET` | `/api/routes` | Pública | Lista de rotas configuradas (sem expor segredos nem queries sensíveis). |
 | `POST` | `/api/parse` | Pública | Recebe `text/plain` ou JSON `{ text, chart_type?, theme?, title?, unit?, max_points?, top_n?, sort_order? }` e retorna `ChartSpec` JSON. |
 | `POST` | `/api/parse-dashboard` | Pública | Divide blocos separados por `---` e retorna `{ count, widgets: ChartSpec[] }`. |
@@ -208,7 +208,7 @@ npm run dev   # http://localhost:5173 (proxy /api, /charts, /health -> :8080)
 > - **SVG Leve (Rust direto):** `http://127.0.0.1:8080/embed/{route_id}` (retornado por `chart-api` com `CSP: frame-ancestors` dinâmico e `Referrer-Policy: no-referrer`).
 
 ### Roadmap
-- **Fase 1 (Concluída):** `chart-core` + `chart-plugins` (34 gráficos, 4 temas) + `chart-cli`.
+- **Fase 1 (Concluída):** `chart-core` + `chart-plugins` (35 gráficos, 4 temas) + `chart-cli`.
 - **Fase 2 (Concluída):** `chart-auth` + `chart-render` (SVG + PNG via `resvg`) + `chart-api` (`axum 0.8`, `routes.yaml`, cache `moka`, JWT Embed, `/embed/{route_id}`) + `AGENTS.md`.
 - **Fase 3 (Concluída):** Frontend `TypeScript + React + Vite + Apache ECharts` (Studio + Rotas + Catálogo 34 + EmbedModal + `/embed/:route`).
 - **v1.1 (Concluída — `PRD-0004`):** Motor de Texto v2 (`ranking`, `ordenado`, `top N`, `tema escuro`, pares inline/espaço, KPI natural, `POST /api/parse-dashboard`), `StyleOverride` (diretivas `@colors`/`@bg`/`@text`/`@grid`/`@font` + aba **`Cores`**), `KpiSummaryBar`, `QuickValueEditor`, `JsonPreviewPanel` e `DashBuilderView` (`localStorage`).
@@ -217,3 +217,34 @@ npm run dev   # http://localhost:5173 (proxy /api, /charts, /health -> :8080)
 - **v1.4 (Concluída — `PRD-0007`):** Fluxo UX em 3 passos numerados (`1. Dados` → `2. Tratar` → `3. Visual`) no Studio e nos cards do Dashboard, navegação superior simplificada (`Criar Gráfico`, `Dashboard`, `Fontes & Rotas`, `Galeria`), `JsonPreviewPanel` estritamente somente leitura em toda a aplicação e bloqueio de edição de dados/JSON em cards vinculados a rotas/APIs (transformações e estilo aplicados de forma efêmera sem mutar a fonte).
 - **v1.5 (Concluída — `PRD-0008`):** Estilização avançada **Visual Pro** (`StyleOverride` v2 + `chart-core::style::apply_style_to_option`): subtítulo/alinhamento/tamanhos, rótulos de dados, legenda, formatação numérica (`Intl.NumberFormat` BR/USD/EUR/%/compacto/decimal em clone imutável no `EChartView`), gradiente linear automático, cantos/largura de barras, linhas/área/pizza/rosca, sombra/glow, grade, animação, linha de meta/média/máx-mín, destaque por item + esmaecer demais, novas diretivas (`@subtitle`, `@labels`, `@legend`, `@radius`, `@gradient`, `@shadow`, `@grid_style`, `@ref`/`@meta`, `@mark_avg`, `@mark_minmax`, `@format`, `@pointer`), suporte a `chart.style` em `routes.yaml` e `StyleEditorPanel` com 4 sub-abas + 5 presets completos + presets customizados em `localStorage` (`t2c_style_presets_v1`).
 - **Fase 4 (Próxima — `PRD-0002`):** `chart-sources` (HTTP/REST, GCP BigQuery/Firestore/Cloud SQL/GCS, MCP Client) + `chart-mcp` Server opcional.
+
+A aba Dashboards abre a lista completa. A galeria de modelos fica na própria lista (PRD-0014).
+
+O assistente mantém ajustes da última prévia na conversa. Teste com node --test frontend/src/components/__tests__/NlDashParser.test.ts.
+
+A criação assistida usa auto_compatible e a prévia de séries já tratadas (PRD-0014). Mantenha a validação estrita para requisições sem essa opção.
+
+A inspeção do MongoDB lista campos da amostra inteira. Os exemplos do seletor ficam em memória e não devem ser gravados no catálogo semântico.
+
+Ver itens usa expandMongoLists para visualizar listas do MongoDB antes de aplicar a expansão. Testes em MongoLists.test.ts.
+
+O layout de cards usa DashboardLayout.ts e 12 divisões na grade. A largura opcional columns preserva compatibilidade com span. Mantenha o cálculo de linhas sincronizado com o breakpoint de 980 px da grade.
+
+Em Criar por texto, use parseSelectedSource com a escolha explícita do usuário. Não salve prévias sintéticas como cards do assistente.
+
+Para totais no chat MongoDB, preserve os filtros da fonte e diferencie listas de métricas numéricas. Testes em NlDashParser.test.ts.
+
+A busca aproximada de totais usa totalCandidates. Preserve a prioridade dos nomes exatos e a escolha explícita em caso de ambiguidade.
+
+MongoCatalogPanel cadastra somente a referência de conexão e o banco em MongoDatabaseStore. O chat exige a escolha da coleção e mantém os campos em memória. Cada gráfico conserva sua consulta. Testes em MongoDatabaseStore.test.ts.
+
+No chat, collectionTotalHint só sugere o assunto. Não presuma que um documento ou item de uma lista representa a entidade pedida.
+
+Os cards carregam independentemente. Preserve a deduplicação por card, o cancelamento de consultas MongoDB e os limites de tempo. Testes em MongoQuery.test.ts.
+
+Pedidos como "bids por clientName" usam groupedRequest. Assunto que não é campo vira pergunta (documentos ou itens de lista), nunca suposição. "Contar por X" sem assunto segue o parser genérico. Testes em NlDashParser.test.ts.
+
+Filtros no chat MongoDB: extractMongoFilters lê "onde campo = valor", "por campo valor" e períodos (mês, ano, últimos N dias, este mês, entre datas) em campos de data. Eles entram depois do filtro da fonte. Períodos relativos usam $$NOW. Valor sem campo ("bids da randon") vira pergunta via withFilterValue. Testes em NlDashParser.test.ts.
+O filtro do card (filterJson) vale também no modo aggregate, como $match antes do pipeline, e aparece no editor. Filtros do chat vão para o filterJson do card, não para o pipeline. Eles ficam salvos por coleção (loadCollectionFilters/saveCollectionFilters em MongoDatabaseStore) e valem nos próximos pedidos até serem removidos; um filtro novo no mesmo campo substitui o salvo.
+O chat tem "Filtrar por campo": campos de data mostram períodos prontos ("<campo> nos últimos 7 dias") e campos de texto mostram os valores da amostra (MongoField.values, até 12, mais frequentes primeiro, sem campos sensíveis). Esses valores ficam em memória e não vão para o catálogo.
+Valores de filtro no chat vêm de POST /api/sources/mongodb/values: campo com índice devolve todos os valores lidos do índice (até 50); sem índice, um $sample de 300 documentos da coleção inteira. Um valor solto no texto ("bids da kinross") que aparece em um único campo conhecido vira filtro sem pergunta; se aparece em mais de um campo ou em nenhum, o chat pergunta.

@@ -38,10 +38,10 @@ fn test_pt_br_and_en_number_normalization() {
 }
 
 #[test]
-fn test_catalog_has_34_charts_and_4_themes() {
+fn test_catalog_has_35_charts_and_4_themes() {
     let engine = default_engine();
-    assert_eq!(engine.list_charts().len(), 34);
-    assert_eq!(engine.list_themes().len(), 4);
+    assert_eq!(engine.list_charts().len(), 35);
+    assert_eq!(engine.list_themes().len(), 5);
     assert_eq!(engine.list_parsers().len(), 8);
 }
 
@@ -169,7 +169,7 @@ fn test_flow_hierarchy_metric_and_matrix_shapes() {
 }
 
 #[test]
-fn test_all_34_charts_produce_valid_echarts_series() {
+fn test_all_35_charts_produce_valid_echarts_series() {
     let engine = default_engine();
 
     let series_input = "Q1: 100, 60\nQ2: 140, 75\nQ3: 120, 80\nQ4: 190, 95";
@@ -184,6 +184,7 @@ fn test_all_34_charts_produce_valid_echarts_series() {
 
     for meta in engine.list_charts() {
         let input = match meta.id.as_str() {
+            "big-number" => "Jan: 120\nFev: 180",
             "scatter" | "bubble" => points_input,
             "heatmap" => grid_input,
             "calendar-heatmap" => cal_input,
@@ -321,7 +322,7 @@ fn test_custom_parser_and_chart_plugins() {
         keywords: vec![],
     }));
 
-    assert_eq!(engine.list_charts().len(), 35);
+    assert_eq!(engine.list_charts().len(), 36);
     let spec = engine
         .generate_from_text(
             "CUSTOM: 42",
@@ -627,4 +628,45 @@ Carla: 38"#;
     assert_eq!(spec.option["series"][0]["markLine"]["data"].as_array().unwrap().len(), 2);
     assert_eq!(spec.option["series"][0]["markPoint"]["data"].as_array().unwrap().len(), 2);
     assert!(spec.applied_style.is_some());
+}
+
+#[test]
+fn incompatible_scatter_can_opt_into_series_recommendations() {
+    let engine = default_engine();
+    let text = "A: 12\nB: 8\nC: 4";
+    let mut opts = GenerateOptions {
+        chart_type: Some("scatter".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        engine.generate_from_text(text, &opts),
+        Err(CoreError::IncompatibleChart { .. })
+    ));
+    opts.auto_compatible = true;
+    let spec = engine.generate_from_text(text, &opts).unwrap();
+    assert_eq!(spec.chart_type, spec.compatible_charts[0]);
+    assert!(!spec.compatible_charts.contains(&"scatter".to_string()));
+    assert!(spec.diagnostics.warnings.iter().any(|w| w.contains("scatter")));
+    for id in &spec.compatible_charts {
+        opts.chart_type = Some(id.clone());
+        assert_eq!(engine.generate_from_text(text, &opts).unwrap().chart_type, *id);
+    }
+}
+
+#[test]
+fn big_number_uses_one_measure_before_downsampling() {
+    let engine = default_engine();
+    let opts = GenerateOptions {
+        chart_type: Some("big-number".into()),
+        max_points: Some(3),
+        ..Default::default()
+    };
+    let spec = engine.generate_from_text("A: 1000\nB: 10\nC: 20\nD: 100\nE: 5", &opts).unwrap();
+    assert_eq!(spec.option["series"][0]["data"][0]["value"], 1135.0);
+    assert_eq!(spec.option["series"][0]["detail"]["formatter"], "1.135");
+    let single = engine.generate_from_text("bignumber\nPedidos: 42", &GenerateOptions::default()).unwrap();
+    assert_eq!(single.chart_type, "big-number");
+    assert_eq!(single.option["series"][0]["data"][0]["value"], 42.0);
+    let multi = engine.generate_from_text("series: A, B\nJan: 2 | 3\nFev: 4 | 5", &opts);
+    assert!(matches!(multi, Err(CoreError::IncompatibleChart { .. })));
 }

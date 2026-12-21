@@ -12,6 +12,10 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { fetchMongoCollections, fetchMongoValues, inspectMongoSource } from '../api/client';
+import {
+  collectDatabases, databaseKey, loadCollectionFilters, saveCollectionFilters, type MongoChatFilter,
+} from './MongoDatabaseStore';
 import type { SelectableRoute } from './CustomRoutesStore';
 import type { DashboardWidget } from './DashBuilderView';
 import {
@@ -23,15 +27,22 @@ import {
 } from './DashboardsStore';
 import {
   buildNlDashboardRecord,
-  buildWidgetFromSourceBinding,
-  isNaturalLanguageDashIntent,
-  parseNaturalLanguageDash,
-  type NlParseResult,
+  assistantIntent,
+  readRefinement,
+  type ChartRefinement,
+  parseSelectedSource,
+  collectionTotalHint,
+  extractMongoFilters,
+  isDateField,
+  subjectRequest,
+  withFilterValue,
+  totalFieldName,
+  totalCandidates,
 } from './NlDashParser';
 import {
   collectAllSemanticSources,
   loadSemanticCatalog,
-  upsertSemanticSourceFromInspect,
+  buildInspectedEntry,
   type SemanticSourceEntry,
 } from './SemanticCatalogStore';
 
@@ -49,6 +60,7 @@ interface ChatMessage {
   role: 'bot' | 'user';
   text: string;
   actions?: ChatAction[];
+  sourceId?: string;
 }
 
 interface FaqEntry {
@@ -166,11 +178,11 @@ const FAQ_ENTRIES: FaqEntry[] = [
     answer:
       'No drawer lateral do card (aba "3. Visual") você aplica presets completos em 1 clique, ajusta paleta, destaques, rótulos e bordas. Na aba "1. Dados" também pode trocar o título, tipo de gráfico e largura (1 col / 2 cols).',
     actionType: 'catalog',
-    actionLabel: 'Ver Galeria de 34 gráficos',
+    actionLabel: 'Ver galeria de gráficos',
   },
 ];
 
-type ChartGoalId = 'ranking' | 'evolution' | 'share' | 'kpi' | 'flow' | 'hierarchy';
+type ChartGoalId = 'ranking' | 'evolution' | 'share' | 'number' | 'kpi' | 'flow' | 'hierarchy';
 type ChartWizardStep = 'goal' | 'variant' | 'title' | 'data' | 'done';
 
 const CHART_GOALS: Record<
@@ -217,6 +229,13 @@ const CHART_GOALS: Record<
     example: 'SP 45% RJ 30% MG 25%',
     prompt: 'Informe categorias e percentuais (ex: SP 45% RJ 30% MG 25%):',
     unit: '%',
+  },
+  number: {
+    label: 'Big Number',
+    variants: [{ id: 'big-number', label: 'Número em destaque' }],
+    defaultTitle: 'Pedidos',
+    example: '12840',
+    prompt: 'Qual valor quer destacar? Por exemplo, 12840.',
   },
   kpi: {
     label: 'Meta / KPI',
@@ -268,13 +287,15 @@ function initialMessages(): ChatMessage[] {
     {
       id: 'welcome',
       role: 'bot',
-      text: 'Oi! Sou o assistente determinístico do Dash4Fun (sem IA). Posso tirar dúvidas rápidas, montar um dashboard inteiro ou criar um gráfico passo a passo.',
+      text: 'Olá! Posso abrir um painel, sugerir um modelo ou montar um gráfico. Experimente “meus dashboards” ou “vendas por mês”.',
     },
   ];
 }
 
 interface GlobalAssistantChatbotProps {
   open: boolean;
+  onNewSource: (currentId: string) => void;
+  requestedSource: string | null;
   requestedMode: ChatbotMode | null;
   onOpenChange: (open: boolean) => void;
   onConsumeMode: () => void;
@@ -282,6 +303,7 @@ interface GlobalAssistantChatbotProps {
   activeDashboardId: string | null;
   routes: SelectableRoute[];
   currentTab: NavTab;
+  onOpenDashboard: (id: string) => void;
   onCreateDashboard: (dash: DashboardRecord) => void;
   onAddWidgetToDashboard: (widget: DashboardWidget) => void;
   onAddWidgetsToDashboard?: (widgets: DashboardWidget[]) => void;
@@ -290,31 +312,34 @@ interface GlobalAssistantChatbotProps {
   onOpenEmbed: () => void;
 }
 
-const NL_EXAMPLES = [
-  {
-    label: 'Top acessos (totl access)',
-    prompt: 'eu quero um total de usuarios que mais acessaram a app pela metrica totl access',
-  },
-  {
-    label: 'Membros com erro',
-    prompt: 'eu quero um total de membros com erro com as metricas de members e erros',
-  },
-  {
-    label: 'Os 2 juntos (Dash)',
-    prompt:
-      'eu quero um total de usuarios que mais acessaram a app pela metrica totl access ou tambem por, eu quero um total de membros com erro com as metricas de members e erros',
-  },
-];
+function sourceName(entry: SemanticSourceEntry) {
+  const source = entry.source;
+  if (source.kind === 'mongodb') {
+    return `MongoDB · ${source.database}.${source.collection} · ${source.uriEnv || 'MONGODB_URI'}`;
+  }
+  if (source.kind === 'http') {
+    try {
+      const url = new URL(source.url);
+      return `HTTP · ${url.host}${url.pathname}`;
+    } catch {
+      return 'HTTP · endereço inválido';
+    }
+  }
+  return entry.label;
+}
 
 export function GlobalAssistantChatbot({
   open,
   requestedMode,
+  requestedSource,
+  onNewSource,
   onOpenChange,
   onConsumeMode,
   dashboards,
   activeDashboardId,
   routes,
   currentTab,
+  onOpenDashboard,
   onCreateDashboard,
   onAddWidgetToDashboard,
   onAddWidgetsToDashboard,
@@ -331,20 +356,88 @@ export function GlobalAssistantChatbot({
     loadSemanticCatalog(),
   );
   const [nlInput, setNlInput] = useState('');
-  const [showRegisterForm, setShowRegisterForm] = useState(false);
-  const [regDb, setRegDb] = useState('');
-  const [regCol, setRegCol] = useState('');
-  const [regDims, setRegDims] = useState('user');
-  const [regMetrics, setRegMetrics] = useState('total_access, members, errors');
-
   const allSemanticSources = collectAllSemanticSources(catalogEntries, routes, dashboards);
-  const totalMetricCount = allSemanticSources.reduce(
-    (acc, s) => acc + s.fields.filter((f) => f.kind === 'metric').length,
-    0,
-  );
+  const [sourceId, setSourceId] = useState('');
+  const databases = collectDatabases(allSemanticSources);
+  const otherSources = allSemanticSources.filter((entry) => entry.source.kind !== 'mongodb');
+  const db = databases.find((base) => databaseKey(base) === sourceId);
+  const [collections, setCollections] = useState<string[]>([]);
+  const [collection, setCollection] = useState('');
+  const [manualCollection, setManualCollection] = useState('');
+  const [loadingCollections, setLoadingCollections] = useState(false);
+  const [listStatus, setListStatus] = useState('');
+  const [reload, setReload] = useState(0);
+  const [inspected, setInspected] = useState<SemanticSourceEntry>();
+  const selected = db ? inspected : otherSources.find((entry) => entry.id === sourceId);
+  const metrics = selected?.fields.filter((f) => f.kind === 'metric') ?? [];
+  const lists = selected?.fields.filter((f) => f.kind === 'array') ?? [];
+  const [fieldQuery, setFieldQuery] = useState('');
+  // Sample values stay in memory only; they are never written to the catalog.
+  const [fieldValues, setFieldValues] = useState<Record<string, string[]>>({});
+  const fieldValuesRef = useRef<Record<string, string[]>>({});
+  // Where each list came from: every value (index) or a random sample of the collection.
+  const [valueOrigin, setValueOrigin] = useState<Record<string, { source: 'index' | 'sample' | 'inspect'; complete: boolean }>>({});
+  const [sampledDocs, setSampledDocs] = useState(0);
+  const [loadingValues, setLoadingValues] = useState(false);
+  const showValues = (values: Record<string, string[]>) => {
+    fieldValuesRef.current = values;
+    setFieldValues(values);
+  };
+  const [filterField, setFilterField] = useState('');
+  const [filterValue, setFilterValue] = useState('');
+  const nearbyFields = selected && fieldQuery.trim() ? totalCandidates(selected, fieldQuery) : [];
+  const [refreshingFields, setRefreshingFields] = useState(false);
+  const inspection = useRef<AbortController | null>(null);
+  const dimensions = selected?.fields.filter((f) => f.kind === 'dimension') ?? [];
+
+  const database = db?.database;
+  const uriEnv = db?.uriEnv;
+  // Filters saved for the chosen collection apply to every new chart until removed.
+  const [savedFilters, setSavedFilters] = useState<MongoChatFilter[]>([]);
+  const savedFiltersRef = useRef<MongoChatFilter[]>([]);
+  useEffect(() => {
+    const filters = uriEnv && database && collection ? loadCollectionFilters({ uriEnv, database }, collection) : [];
+    savedFiltersRef.current = filters;
+    setSavedFilters(filters);
+  }, [uriEnv, database, collection]);
+  const keepFilters = (filters: MongoChatFilter[]) => {
+    if (!uriEnv || !database || !collection) return;
+    saveCollectionFilters({ uriEnv, database }, collection, filters);
+    savedFiltersRef.current = filters;
+    setSavedFilters(filters);
+  };
+  useEffect(() => {
+    setCollections([]);
+    setCollection('');
+    setManualCollection('');
+    setInspected(undefined);
+    setFieldQuery('');
+    setRefreshingFields(false);
+    setListStatus('');
+    setLoadingCollections(false);
+    if (!open || !database || !uriEnv) return;
+    const controller = new AbortController();
+    setLoadingCollections(true);
+    fetchMongoCollections({ database, uri_env: uriEnv }, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setCollections(result.collections);
+      setListStatus(result.collections.length ? '' : 'Nenhuma coleção encontrada.');
+    }).catch((err) => {
+      if (!controller.signal.aborted) setListStatus(err instanceof Error ? err.message : 'Erro ao listar coleções.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingCollections(false);
+    });
+    return () => {
+      controller.abort();
+      inspection.current?.abort();
+    };
+  }, [open, database, uriEnv, reload]);
 
   useEffect(() => {
-    if (open) {
+    if (!open) {
+      setSourceId('');
+      clearSourceActions();
+    } else {
       setCatalogEntries(loadSemanticCatalog());
     }
   }, [open]);
@@ -374,17 +467,31 @@ export function GlobalAssistantChatbot({
 
   useEffect(() => {
     if (open && requestedMode) {
-      startMode(requestedMode);
+      if (requestedSource !== null) {
+        setMode('nl');
+        setSourceId(requestedSource);
+      } else startMode(requestedMode);
       onConsumeMode();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, requestedMode]);
+  }, [open, requestedMode, requestedSource]);
 
   const append = (msg: Omit<ChatMessage, 'id'>) => {
     setMessages((prev) => [...prev, { ...msg, id: makeMsgId() }]);
   };
 
+  const draft = useRef<{ prompt: string; options: ChartRefinement } | null>(null);
+
+  const clearSourceActions = () => {
+    draft.current = null;
+    setMessages((old) => old.map((m) => m.sourceId ? { ...m, actions: undefined } : m));
+  };
+
   const resetAll = () => {
+    setSourceId('');
+    draft.current = null;
+    setInput('');
+    setNlInput('');
     setMode('faq');
     setDashStep('type');
     setDashNameDraft('');
@@ -405,14 +512,14 @@ export function GlobalAssistantChatbot({
       setCatalogEntries(loadSemanticCatalog());
       append({
         role: 'bot',
-        text: 'Descreva o dashboard ou gráfico em português natural! Eu detecto métricas (mesmo com erro de digitação como "totl access"), ranking, filtros ("com erro"), polling e conecto automaticamente no seu MongoDB/API catalogado.',
+        text: 'Escolha uma base e depois uma coleção, ou selecione uma API. Confira os campos antes de enviar o pedido.',
       });
     } else if (target === 'create-dash') {
       setDashStep('type');
       setDashNameDraft('');
       append({
         role: 'bot',
-        text: 'Vamos criar um novo dashboard! Escolha um modelo pronto ou monte um personalizado com seus blocos e rotas.',
+        text: 'Vamos criar um novo dashboard! Os modelos prontos usam dados de exemplo. Para consultar sua base, escolha Criar por texto.',
       });
     } else if (target === 'create-chart') {
       setChartStep('goal');
@@ -461,16 +568,136 @@ export function GlobalAssistantChatbot({
     }
   };
 
-  const runNlParser = (rawPrompt: string) => {
+  const runNlParser = (rawPrompt: string, options: ChartRefinement = {}, refreshedSource?: SemanticSourceEntry) => {
+    const entry = refreshedSource ?? selected;
     const clean = rawPrompt.trim();
     if (!clean) return;
-    const sources = collectAllSemanticSources(loadSemanticCatalog(), routes, dashboards);
-    const result: NlParseResult = parseNaturalLanguageDash(clean, sources);
+    clearSourceActions();
+    setMode('nl');
+    if (!entry) {
+      setNlInput(clean);
+      append({ role: 'bot', text: 'Escolha a fonte de dados abaixo e reenvie o pedido.' });
+      return;
+    }
+    const saved = entry.source.kind === 'mongodb' ? savedFiltersRef.current : [];
+    if (saved.length && /^(?:limpar|remover|tirar|apagar)\s+(?:os\s+)?filtros?$/.test(normalize(clean))) {
+      keepFilters([]);
+      append({ role: 'bot', text: 'Filtros removidos. Os próximos gráficos usam a coleção inteira.' });
+      return;
+    }
+    const result = parseSelectedSource(clean, entry, options, saved, fieldValuesRef.current);
+    if (!result) {
+      setNlInput(clean);
+      const name = totalFieldName(clean);
+      const candidates = name ? totalCandidates(entry, name) : [];
+      let message = 'Não consegui vincular todos os campos. Confira os nomes na fonte selecionada.';
+      const ask = (text: string, choices: { label: string; prompt: string }[]) => append({
+        role: 'bot', sourceId: entry.id, text,
+        actions: choices.map((choice) => ({
+          label: choice.label,
+          onClick: () => {
+            setNlInput('');
+            runNlParser(choice.prompt, options, entry);
+          },
+        })),
+      });
+      const filters = entry.source.kind === 'mongodb' ? extractMongoFilters(clean, entry, undefined, undefined, fieldValuesRef.current) : undefined;
+      if (filters?.pending) {
+        const value = filters.pending.value;
+        const dimensions = entry.fields.filter((f) => f.kind === 'dimension' && f.name !== '_id'
+          && !/(?:At|_at|Date)$|^(?:date|data)$/i.test(f.name));
+        if (dimensions.length) {
+          ask(`Em qual campo está “${value}”?`,
+            dimensions.map((f) => ({ label: f.name, prompt: withFilterValue(clean, entry, f.name) })));
+          return;
+        }
+      }
+      const request = filters ? subjectRequest(filters.cleaned, entry) : undefined;
+      if (filters && request?.subject && (request.dimension || filters.stages.length)
+          && !totalCandidates(entry, request.subject).length) {
+        const by = request.dimension ? ` por ${request.dimension.name}` : '';
+        const rest = filters.phrases.length ? ' ' + filters.phrases.join(' ') : '';
+        const arrays = entry.fields.filter((field) => field.kind === 'array');
+        const hint = collectionTotalHint(entry, request.subject);
+        ask(
+          hint
+            ? `“${request.subject}” parece se referir a “${hint}” no nome da coleção. O que você quer contar${by}?`
+            : `“${request.subject}” não é um campo desta coleção. O que você quer contar${by}?`,
+          [
+            { label: 'Um por documento', prompt: `Contar documentos${by || ' da coleção'}${rest}` },
+            ...arrays.map((field) => ({ label: `Itens de ${field.name}`, prompt: `Total de ${field.name}${by}${rest}` })),
+          ],
+        );
+        return;
+      }
+      if (name && entry.source.kind === 'mongodb') {
+        if (!candidates.length) {
+          const hint = collectionTotalHint(entry, name);
+          const arrays = entry.fields.filter((field) => field.kind === 'array');
+          if (hint || arrays.length) {
+            const choices = [
+              { label: 'Um por documento', prompt: 'Contar documentos da coleção' },
+              ...arrays.map((field) => ({ label: `Contar itens de ${field.name}`, prompt: `Total de ${field.name}` })),
+            ];
+            append({
+              role: 'bot', sourceId: entry.id,
+              text: hint
+                ? `“${name}” parece se referir a “${hint}” no nome da coleção. O que você quer contar?`
+                : `“${name}” não apareceu na amostra. Quer contar os documentos ou os itens de uma lista?`,
+              actions: choices.map((choice) => ({
+                label: choice.label,
+                onClick: () => {
+                  setNlInput('');
+                  runNlParser(choice.prompt, options, entry);
+                },
+              })),
+            });
+            return;
+          }
+          message = refreshedSource
+            ? `“${name}” não apareceu na amostra de ${entry.source.collection}. Confira o caminho, os filtros e a coleção escolhida.`
+            : `Não encontrei “${name}” nos campos cadastrados de ${entry.source.collection}. Atualize os campos para consultar uma amostra dessa coleção e tentar novamente.`;
+        } else if (candidates.length > 1) {
+          append({
+            role: 'bot', sourceId: entry.id,
+            text: `Encontrei vários campos parecidos com “${name}”. Qual você quis dizer?`,
+            actions: candidates.map((field) => ({
+              label: field.name,
+              onClick: () => {
+                setNlInput('');
+                runNlParser(`Total de ${field.name}`, options, entry);
+              },
+            })),
+          });
+          return;
+        } else if (candidates[0].kind === 'dimension') {
+          message = `O campo ${candidates[0].name} está cadastrado como categoria. Para contar registros, peça “Contar por ${candidates[0].name}”.`;
+        }
+      }
+      append({ role: 'bot', text: message + ' Nenhum gráfico foi criado.' });
+      return;
+    }
+    draft.current = { prompt: clean, options };
+    if (result.filters && entry.source.kind === 'mongodb') keepFilters(result.filters);
 
-    const lines = result.clauses.map(
-      (c, i) =>
-        `${i + 1}. ${c.summary}\n   • Gráfico: ${c.chartType}${c.sortOrder ? ` • Ordenar: ${c.sortOrder}${c.topN ? ` (Top ${c.topN})` : ''}` : ''}${c.filter ? ` • Filtro: ${c.filter.field} ${c.filter.cmp} ${c.filter.value}` : ''}${c.refreshIntervalSec ? ` • Live ${c.refreshIntervalSec}s` : ''}`,
-    );
+    const chartNames: Record<string, string> = {
+      'big-number': 'Big Number', bar: 'Barras', 'bar-horizontal': 'Barras horizontais', line: 'Linha',
+      pie: 'Pizza', donut: 'Rosca', area: 'Área', gauge: 'Velocímetro',
+    };
+    const lines = result.clauses.map((c) => [
+      c.title,
+      [
+        chartNames[c.chartType] ?? c.chartType,
+        c.topN && !c.title.startsWith('Top ') ? `Top ${c.topN}` : '',
+        c.widget.source?.kind === 'mongodb' && !c.topN
+          ? (c.matchedDimension === null && c.widget.source.limit === 1 ? c.summary : 'Até 20 grupos')
+          : '',
+        c.filter ? `${c.filter.field} ${c.filter.cmp} ${c.filter.value}` : '',
+        c.refreshIntervalSec ? `A cada ${c.refreshIntervalSec}s` : '',
+        c.matchedMetrics.map((m) => m.field).join(', '),
+        c.matchedDimension ? `por ${c.matchedDimension.field}` : '',
+      ].filter(Boolean).join(' · '),
+    ].join('\n'));
 
     const actions: ChatAction[] = [
       {
@@ -480,6 +707,7 @@ export function GlobalAssistantChatbot({
             : 'Criar novo Dashboard',
         variant: 'primary',
         onClick: () => {
+          clearSourceActions();
           const created = buildNlDashboardRecord(result);
           onCreateDashboard(created);
           append({
@@ -495,6 +723,7 @@ export function GlobalAssistantChatbot({
             : 'Adicionar ao primeiro Dash',
         variant: 'secondary',
         onClick: () => {
+          clearSourceActions();
           pushWidgets(result.widgets);
           append({
             role: 'bot',
@@ -504,66 +733,85 @@ export function GlobalAssistantChatbot({
       },
     ];
 
-    if (result.clauses.length === 1 && result.clauses[0].alternateSources.length > 0) {
-      const c = result.clauses[0];
-      c.alternateSources.slice(0, 2).forEach((alt) => {
-        actions.push({
-          label: `Usar ${alt.label}`,
-          onClick: () => {
-            const rebound = buildWidgetFromSourceBinding(c, alt, 0);
-            pushWidgets([rebound]);
-            append({
-              role: 'bot',
-              text: `Card "${rebound.title}" conectado em "${alt.label}" e adicionado ao dashboard!`,
-            });
-          },
-        });
-      });
-    }
-
-    const previewNote = result.clauses.some((c) => c.mode === 'preview')
-      ? '\n\nDica: cards em modo prévia usam dados de exemplo com seus campos exatos. Clique em "Testar & Detectar" em uma fonte MongoDB/HTTP (ou registre abaixo) para ligar em dados reais!'
-      : '';
-
     append({
       role: 'bot',
-      text: `Entendi ${result.clauses.length} gráfico(s):\n\n${lines.join('\n\n')}${previewNote}`,
+      sourceId: entry.id,
+      text: `Fonte escolhida · ${sourceName(entry)}\n\n${lines.join('\n\n')}\n\nA consulta será executada ao abrir o gráfico.`,
       actions,
     });
   };
 
-  const handleRegisterSemanticSchema = () => {
-    const db = regDb.trim();
-    const col = regCol.trim();
-    if (!db || !col) return;
-    const stringFields = regDims
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const numericFields = regMetrics
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const next = upsertSemanticSourceFromInspect({
-      label: `MongoDB: ${db}.${col}`,
-      source: {
-        kind: 'mongodb',
-        uriEnv: 'MONGODB_URI',
-        database: db,
-        collection: col,
-        mode: 'aggregate',
-        labelField: stringFields[0] || '_id',
-        valueFields: numericFields.join(', ') || 'total',
-      },
-      stringFields: stringFields.length > 0 ? stringFields : ['user'],
-      numericFields: numericFields.length > 0 ? numericFields : ['total'],
-    });
-    setCatalogEntries(next);
-    setShowRegisterForm(false);
-    append({
-      role: 'bot',
-      text: `Fonte "${db}.${col}" registrada no catálogo (${numericFields.join(', ')})! Agora pode pedir os gráficos em português natural.`,
-    });
+  const chooseCollection = async (name: string, retryPrompt = false) => {
+    if (!db) return;
+    clearSourceActions();
+    inspection.current?.abort();
+    setCollection(name);
+    setInspected(undefined);
+    setFieldQuery('');
+    showValues({});
+    setValueOrigin({});
+    setSampledDocs(0);
+    setFilterField('');
+    setFilterValue('');
+    setRefreshingFields(Boolean(name));
+    if (!name) return;
+    const controller = new AbortController();
+    inspection.current = controller;
+    const prompt = retryPrompt ? nlInput.trim() : '';
+    try {
+      const info = await inspectMongoSource({
+        uri_env: db.uriEnv, database: db.database, collection: name, mode: 'find', limit: 50,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!info.fields) throw new Error('A API precisa ser atualizada para detectar listas.');
+      const entry = buildInspectedEntry({
+        label: `MongoDB: ${db.database}.${name}`,
+        source: { kind: 'mongodb', ...db, collection: name, mode: 'find',
+          labelField: info.suggested_label_field || '_id', valueFields: info.suggested_value_fields?.join(', ') || '' },
+        stringFields: info.string_fields, numericFields: info.numeric_fields,
+        arrayFields: info.fields.filter((field) => field.kind === 'array').map((field) => field.path),
+      }, catalogEntries);
+      setInspected(entry);
+      // Text fields that can filter: not dates, ids or lists.
+      const textFields = entry.fields.filter((f) => f.kind === 'dimension' && f.name !== '_id' && !isDateField(f)
+        && info.fields.some((field) => field.path === f.name && field.kind === 'text')).map((f) => f.name).slice(0, 20);
+      const firstValues: Record<string, string[]> = Object.fromEntries(
+        info.fields.filter((field) => textFields.includes(field.path)).map((field) => [field.path, field.values ?? []]));
+      showValues(firstValues);
+      setValueOrigin(Object.fromEntries(textFields.map((f) => [f, { source: 'inspect' as const, complete: false }])));
+      if (textFields.length) {
+        setLoadingValues(true);
+        try {
+          const found = await fetchMongoValues({ uri_env: db.uriEnv, database: db.database, collection: name,
+            fields: textFields }, controller.signal);
+          if (controller.signal.aborted) return;
+          // Keep values from the first documents too: a rare value may miss the random sample.
+          const merged = { ...firstValues };
+          for (const field of found.fields) {
+            merged[field.field] = field.source === 'index'
+              ? field.values
+              : [...new Set([...field.values, ...(firstValues[field.field] ?? [])])];
+          }
+          showValues(merged);
+          setValueOrigin(Object.fromEntries(found.fields.map((f) => [f.field, { source: f.source, complete: f.complete }])));
+          setSampledDocs(found.sampled);
+        } catch {
+          // Older APIs have no values route: the first documents still help.
+        } finally {
+          if (!controller.signal.aborted) setLoadingValues(false);
+        }
+      }
+      if (prompt) {
+        setNlInput('');
+        runNlParser(prompt, {}, entry);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        append({ role: 'bot', text: err instanceof Error ? err.message : 'Não foi possível atualizar os campos.' });
+      }
+    } finally {
+      if (!controller.signal.aborted) setRefreshingFields(false);
+    }
   };
 
   const handleFaqSubmit = (raw: string) => {
@@ -574,25 +822,69 @@ export function GlobalAssistantChatbot({
 
     const norm = normalize(clean);
 
-    // Direct natural-language dashboard/chart builder intent (100% deterministic)
-    if (isNaturalLanguageDashIntent(clean)) {
-      runNlParser(clean);
+    const change = readRefinement(clean);
+    if (change && draft.current) {
+      runNlParser(draft.current.prompt, { ...draft.current.options, ...change });
+      return;
+    }
+    if (change) {
+      append({ role: 'bot', text: 'Qual informação você quer visualizar? Por exemplo, “vendas por região em pizza”.' });
       return;
     }
 
-    // Direct intent shortcuts
-    if (
-      (norm.includes('criar') || norm.includes('novo') || norm.includes('montar')) &&
-      (norm.includes('dash') || norm.includes('painel'))
-    ) {
-      startMode('create-dash');
+    const intent = assistantIntent(clean);
+    if (intent === 'open' || intent === 'templates') {
+      draft.current = null;
+      const opening = intent === 'open';
+      const words = norm.split(/[^a-z0-9]+/).filter((word) =>
+        word && !/^(eu|me|meus?|minhas?|quero|ver|por|favor|pode|voce|todos?|quais|sao|os?|as?|de|do|da|um|uma|pra|para|dash|dashboards?|painel|paineis|modelos?|templates?|abrir|abra|abre|acessar|buscar|busca|encontrar|listar|lista|disponiveis|salvos|mostra|mostre|cria|criar|novo|montar|monte|faz|fazer|gera|gerar|chamado|com)$/.test(word));
+      const items = opening ? dashboards : DASHBOARD_TEMPLATES;
+      const matches = items.filter((item) => words.every((word) => normalize(item.name).includes(word)));
+      const choices = matches.length ? matches : items;
+      append({
+        role: 'bot',
+        text: !items.length ? 'Você ainda não tem painéis. Quer criar um?'
+          : !matches.length ? 'Não encontrei esse nome. Estas são as opções disponíveis.'
+          : opening ? 'Qual painel você quer abrir?' : 'Os modelos usam dados de exemplo. Escolha um para começar.',
+        actions: choices.length ? choices.map((item) => ({
+          label: item.name,
+          onClick: () => {
+            if (opening) {
+              onOpenDashboard(item.id);
+              onOpenChange(false);
+            } else {
+              setDashTemplateId(item.id);
+              setDashNameDraft('');
+              setMode('create-dash');
+              setDashStep('name');
+              append({ role: 'bot', text: 'Modelo selecionado: ' + item.name });
+            }
+          },
+        })) : [{ label: 'Criar dashboard', onClick: () => startMode('create-dash') }],
+      });
       return;
     }
-    if (
-      (norm.includes('criar') || norm.includes('novo') || norm.includes('montar')) &&
-      (norm.includes('grafico') || norm.includes('chart'))
-    ) {
+    if (intent === 'manage') {
+      append({ role: 'bot', text: 'Na aba Dashboards, use os ícones ao lado do nome para renomear ou excluir um painel.' });
+      return;
+    }
+    if (intent === 'greeting') {
+      append({ role: 'bot', text: 'O que você quer fazer?', actions: [
+        { label: 'Meus dashboards', onClick: () => handleFaqSubmit('Meus dashboards') },
+        { label: 'Criar dashboard', onClick: () => startMode('create-dash') },
+        { label: 'Criar gráfico', onClick: () => startMode('create-chart') },
+      ] });
+      return;
+    }
+    if (intent === 'chart') {
       startMode('create-chart');
+      return;
+    }
+    const knownMetric = allSemanticSources.some((source) =>
+      source.fields.some((field) => normalize(field.name) === norm),
+    );
+    if (intent === 'data' || (intent === 'faq' && (mode === 'nl' || knownMetric))) {
+      runNlParser(clean);
       return;
     }
 
@@ -706,7 +998,7 @@ export function GlobalAssistantChatbot({
     const lines: string[] = [`${chartVariant} "${safeTitle}"`];
     if (goalDef.unit) lines.push(`@unit ${goalDef.unit}`);
     if (chartGoal === 'ranking' && chartVariant === 'bar-horizontal') lines.push('@sort desc');
-    lines.push(chartGoal === 'kpi' ? `${safeTitle}: ${chartData.trim()}` : chartData.trim());
+    lines.push(chartGoal === 'kpi' || chartGoal === 'number' ? `${safeTitle}: ${chartData.trim()}` : chartData.trim());
     const text = lines.join('\n');
 
     setGeneratedChart({ text, chartType: chartVariant });
@@ -800,7 +1092,7 @@ export function GlobalAssistantChatbot({
               className={`seg-btn ${mode === 'nl' ? 'seg-btn-active' : ''}`}
               onClick={() => startMode('nl')}
             >
-              <Wand2 size={12} /> Frase → Dash
+              <Wand2 size={12} /> Criar por texto
             </button>
             <button
               type="button"
@@ -825,11 +1117,11 @@ export function GlobalAssistantChatbot({
                 className={`chat-bubble ${m.role === 'bot' ? 'chat-bubble-bot' : 'chat-bubble-user'}`}
               >
                 <div style={{ whiteSpace: 'pre-line' }}>{m.text}</div>
-                {m.actions && m.actions.length > 0 && (
+                {(!m.sourceId || m.sourceId === selected?.id) && m.actions && m.actions.length > 0 && (
                   <div className="chatbot-msg-actions">
-                    {m.actions.map((act) => (
+                    {m.actions.map((act, idx) => (
                       <button
-                        key={act.label}
+                        key={act.label + idx}
                         type="button"
                         className={`btn btn-sm ${act.variant === 'primary' ? 'btn-primary' : 'btn-secondary'}`}
                         onClick={act.onClick}
@@ -880,69 +1172,164 @@ export function GlobalAssistantChatbot({
             {mode === 'nl' && (
               <div className="chatbot-custom-picker">
                 <div className="chatbot-nl-bar">
-                  <span className="muted">
-                    <Database size={11} /> Catálogo: <strong>{allSemanticSources.length}</strong>{' '}
-                    fonte(s) • <strong>{totalMetricCount}</strong> métrica(s)
-                  </span>
+                  <strong><Database size={12} /> Fonte de dados</strong>
+                  {db && collection && (
+                    <button className="tpl-chip" type="button" disabled={refreshingFields}
+                      onClick={() => chooseCollection(collection, true)}>
+                      {refreshingFields ? 'Buscando…' : 'Atualizar campos'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="tpl-chip"
-                    onClick={() => setShowRegisterForm((v) => !v)}
+                    onClick={() => onNewSource(sourceId)}
                   >
-                    {showRegisterForm ? 'Fechar' : '+ Registrar métricas'}
+                    <Plus size={12} /> Nova fonte
                   </button>
                 </div>
 
-                {showRegisterForm && (
-                  <div className="chatbot-nl-register">
-                    <div className="chatbot-nl-grid">
-                      <input
-                        value={regDb}
-                        onChange={(e) => setRegDb(e.target.value)}
-                        placeholder="Database (ex: analytics)"
-                      />
-                      <input
-                        value={regCol}
-                        onChange={(e) => setRegCol(e.target.value)}
-                        placeholder="Collection (ex: app_usage)"
-                      />
-                    </div>
-                    <input
-                      value={regDims}
-                      onChange={(e) => setRegDims(e.target.value)}
-                      placeholder="Dimensões (ex: user, team)"
-                    />
-                    <input
-                      value={regMetrics}
-                      onChange={(e) => setRegMetrics(e.target.value)}
-                      placeholder="Métricas (ex: total_access, members, errors)"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={!regDb.trim() || !regCol.trim()}
-                      onClick={handleRegisterSemanticSchema}
-                    >
-                      <Plus size={12} /> Salvar no catálogo
-                    </button>
+                <select aria-label="Fonte de dados do assistente" value={sourceId}
+                  onChange={(event) => {
+                    clearSourceActions();
+                    setInspected(undefined);
+                    setSourceId(event.target.value);
+                  }}>
+                  <option value="">{databases.length || otherSources.length ? 'Selecione a base ou API' : 'Nenhuma fonte cadastrada'}</option>
+                  {databases.map((base) => (
+                    <option key={databaseKey(base)} value={databaseKey(base)}>{base.database} · {base.uriEnv}</option>
+                  ))}
+                  {otherSources.map((entry) => (
+                    <option key={entry.id} value={entry.id}>{sourceName(entry)}</option>
+                  ))}
+                </select>
+                {db && (
+                  <div className="chat-collections">
+                    <select aria-label="Coleção do MongoDB" value={collection}
+                      onChange={(e) => chooseCollection(e.target.value)}>
+                      <option value="">{loadingCollections ? 'Buscando coleções…' : `Selecione a coleção (${collections.length})`}</option>
+                      {collections.map((name) => <option key={name} value={name}>{name}</option>)}
+                      {collection && !collections.includes(collection) && <option value={collection}>{collection}</option>}
+                    </select>
+                    <button type="button" className="tpl-chip" onClick={() => {
+                      clearSourceActions();
+                      setReload((value) => value + 1);
+                    }}>Relistar</button>
+                    {listStatus && <small role="status">{listStatus}</small>}
+                    {listStatus && (
+                      <form onSubmit={(e) => { e.preventDefault(); void chooseCollection(manualCollection.trim()); }}>
+                        <input aria-label="Nome da coleção" placeholder="Nome da coleção" value={manualCollection}
+                          onChange={(e) => setManualCollection(e.target.value)} />
+                        <button className="tpl-chip" disabled={!manualCollection.trim()}>Usar</button>
+                      </form>
+                    )}
                   </div>
                 )}
-
-                <div className="chatbot-chips">
-                  {NL_EXAMPLES.map((ex) => (
-                    <button
-                      key={ex.label}
-                      type="button"
-                      className="cmd-chip"
-                      onClick={() => setNlInput(ex.prompt)}
-                    >
-                      {ex.label}
-                    </button>
-                  ))}
-                </div>
-
+                {selected && (
+                  <div className="chat-source-info">
+                    {db && <div className="chatbot-nl-bar">
+                      {savedFilters.length ? (
+                        <span className="chatbot-chips">
+                          <small>Filtros salvos:</small>
+                          {savedFilters.map((filter) => (
+                            <button key={filter.field} type="button" className="tpl-chip" title="Remover filtro"
+                              onClick={() => keepFilters(savedFilters.filter((f) => f !== filter))}>
+                              {filter.label} ×
+                            </button>
+                          ))}
+                          <button type="button" className="tpl-chip" onClick={() => keepFilters([])}>Limpar</button>
+                        </span>
+                      ) : <small>Coleção inteira · sem filtros</small>}
+                      <button type="button" className="tpl-chip" onClick={() => setNlInput('Contar documentos da coleção')}>
+                        Contar documentos
+                      </button>
+                    </div>}
+                    <details className="examples-disclosure">
+                      <summary>{metrics.length} métrica{metrics.length === 1 ? '' : 's'} · {lists.length} lista{lists.length === 1 ? '' : 's'} · {dimensions.length} agrupamento{dimensions.length === 1 ? '' : 's'}</summary>
+                      <input type="search" aria-label="Buscar campo da fonte" placeholder="Buscar campo"
+                        value={fieldQuery} onChange={(event) => setFieldQuery(event.target.value)} />
+                      <div className="chatbot-chips">
+                        {[...lists, ...metrics, ...dimensions].filter((field) =>
+                          nearbyFields.includes(field) || normalize(field.name).includes(normalize(fieldQuery.trim())),
+                        ).map((field) => (
+                          <button key={field.name} className="tpl-chip" type="button"
+                            disabled={refreshingFields}
+                            onClick={() => {
+                              if (field.kind === 'dimension') setNlInput((text) => `${text.trim() || 'Contar'} por ${field.name}`);
+                              else setNlInput(field.kind === 'array' ? `Total de ${field.name}` : field.name);
+                            }}>
+                            {field.kind === 'array' ? 'Itens de ' : field.kind === 'dimension' ? 'por ' : ''}{field.name}
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                    {db && dimensions.length > 0 && (() => {
+                      const filterable = dimensions.filter((f) => f.name !== '_id');
+                      const current = filterable.find((f) => f.name === filterField);
+                      const addFilter = (phrase: string) => {
+                        setNlInput((text) => `${text.trim() || 'Contar documentos da coleção'} ${phrase}`);
+                        setFilterValue('');
+                      };
+                      const periods: [string, string][] = [['Hoje', 'hoje'], ['Ontem', 'ontem'],
+                        ['Últimos 7 dias', 'nos últimos 7 dias'], ['Últimos 30 dias', 'nos últimos 30 dias'],
+                        ['Este mês', 'este mês'], ['Este ano', 'este ano']];
+                      return (
+                        <details className="examples-disclosure">
+                          <summary>Filtrar por campo</summary>
+                          <div className="chatbot-chips">
+                            {filterable.map((field) => (
+                              <button key={field.name} type="button" disabled={refreshingFields}
+                                className={`tpl-chip${field.name === filterField ? ' tpl-chip-active' : ''}`}
+                                aria-pressed={field.name === filterField}
+                                onClick={() => setFilterField(field.name === filterField ? '' : field.name)}>
+                                {field.name}
+                              </button>
+                            ))}
+                          </div>
+                          {current && (isDateField(current) ? (
+                            <div className="chatbot-chips">
+                              {periods.map(([label, phrase]) => (
+                                <button key={label} type="button" className="tpl-chip"
+                                  onClick={() => addFilter(`${current.name} ${phrase}`)}>{label}</button>
+                              ))}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="chatbot-chips">
+                                {(fieldValues[current.name] ?? []).filter((v) => !v.includes('"')).map((value) => (
+                                  <button key={value} type="button" className="tpl-chip"
+                                    onClick={() => addFilter(`onde ${current.name} = "${value}"`)}>{value}</button>
+                                ))}
+                              </div>
+                              <form onSubmit={(e) => {
+                                e.preventDefault();
+                                const value = filterValue.trim().replace(/"/g, '');
+                                if (value) addFilter(`onde ${current.name} = "${value}"`);
+                              }}>
+                                <input aria-label={`Valor de ${current.name}`} placeholder={`Outro valor de ${current.name}`}
+                                  value={filterValue} onChange={(e) => setFilterValue(e.target.value)} />
+                                <button className="tpl-chip" disabled={!filterValue.trim()}>Adicionar</button>
+                              </form>
+                              <small>
+                                {loadingValues ? 'Buscando valores na coleção…'
+                                  : valueOrigin[current.name]?.source === 'index'
+                                    ? valueOrigin[current.name].complete ? 'Todos os valores (lidos do índice).'
+                                      : 'Primeiros valores do índice. Digite para usar outro.'
+                                    : valueOrigin[current.name]?.source === 'sample'
+                                      ? `Valores de ${sampledDocs} documentos aleatórios da coleção. Um valor raro pode faltar: digite-o.`
+                                      : (fieldValues[current.name] ?? []).length
+                                        ? 'Valores dos primeiros documentos. Digite para usar outro.'
+                                        : 'Nenhum valor encontrado. Digite o valor exato.'}
+                              </small>
+                            </>
+                          ))}
+                        </details>
+                      );
+                    })()}
+                  </div>
+                )}
                 <textarea
                   className="chat-data-input"
+                  disabled={refreshingFields}
                   value={nlInput}
                   onChange={(e) => setNlInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -950,27 +1337,25 @@ export function GlobalAssistantChatbot({
                       e.preventDefault();
                       const clean = nlInput.trim();
                       if (!clean) return;
-                      append({ role: 'user', text: clean });
                       setNlInput('');
-                      runNlParser(clean);
+                      handleFaqSubmit(clean);
                     }
                   }}
-                  placeholder='Ex: "eu quero um total de usuarios que mais acessaram pela metrica totl access"'
+                  placeholder={selected ? 'Descreva o gráfico com os campos da fonte' : db ? 'Escolha a coleção antes de enviar' : 'Escolha a fonte antes de enviar'}
                   autoFocus
                 />
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={!nlInput.trim()}
+                  disabled={!nlInput.trim() || !selected || refreshingFields}
                   onClick={() => {
                     const clean = nlInput.trim();
                     if (!clean) return;
-                    append({ role: 'user', text: clean });
                     setNlInput('');
-                    runNlParser(clean);
+                    handleFaqSubmit(clean);
                   }}
                 >
-                  <Wand2 size={13} /> Interpretar e montar
+                  <Wand2 size={13} /> Enviar
                 </button>
               </div>
             )}
@@ -1102,6 +1487,12 @@ export function GlobalAssistantChatbot({
                       setChartGoal(gId);
                       setChartTitle(def.defaultTitle);
                       append({ role: 'user', text: def.label });
+                      if (def.variants.length === 1) {
+                        setChartVariant(def.variants[0].id);
+                        append({ role: 'bot', text: 'Qual será o título do gráfico?' });
+                        setChartStep('title');
+                        return;
+                      }
                       append({ role: 'bot', text: 'Qual estilo visual você prefere?' });
                       setChartStep('variant');
                     }}

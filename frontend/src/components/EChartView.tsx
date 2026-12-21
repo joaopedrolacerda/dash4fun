@@ -12,6 +12,7 @@ export interface DatumClickEvent {
 interface EChartViewProps {
   option: Record<string, unknown> | null;
   height?: number | string;
+  minHeight?: number;
   renderer?: 'canvas' | 'svg';
   numberFormat?: NumberFormatConfig;
   onDatumClick?: (event: DatumClickEvent) => void;
@@ -127,6 +128,7 @@ export function applyNumberFormatToOption(
 export function EChartView({
   option,
   height = '100%',
+  minHeight = 240,
   renderer = 'canvas',
   numberFormat,
   onDatumClick,
@@ -183,7 +185,7 @@ export function EChartView({
       style={{
         width: '100%',
         height: typeof height === 'number' ? `${height}px` : height,
-        minHeight: 240,
+        minHeight,
       }}
     />
   );

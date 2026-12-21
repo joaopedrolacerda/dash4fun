@@ -21,6 +21,7 @@ import type {
 } from '../api/types';
 import type { WidgetSource } from './DataSourceHelpers';
 import { PollIntervalPicker } from './HttpApiConfigForm';
+import { upsertSemanticSourceFromInspect } from './SemanticCatalogStore';
 
 export type MongoWidgetSource = Extract<WidgetSource, { kind: 'mongodb' }>;
 
@@ -178,6 +179,19 @@ export function MongoConfigForm({
         limit: source.limit ?? 20,
       });
       setInspected(res);
+
+      // Auto-indexa o schema detectado no catálogo semântico (nunca armazena devUri)
+      upsertSemanticSourceFromInspect({
+        label: `MongoDB: ${source.database.trim()}.${source.collection.trim()}`,
+        source: {
+          ...source,
+          database: source.database.trim(),
+          collection: source.collection.trim(),
+        },
+        stringFields: res.string_fields,
+        numericFields: res.numeric_fields,
+        defaultLimit: source.limit,
+      });
 
       const allDetected = [...res.string_fields, ...res.numeric_fields];
       const nextPatch: Partial<MongoWidgetSource> = {};

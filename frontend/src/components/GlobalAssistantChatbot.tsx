@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  Database,
   LayoutDashboard,
   MessageCircle,
   Plus,
   RotateCcw,
   Send,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { SelectableRoute } from './CustomRoutesStore';
@@ -19,8 +21,21 @@ import {
   QUICK_BLOCK_PRESETS,
   type DashboardRecord,
 } from './DashboardsStore';
+import {
+  buildNlDashboardRecord,
+  buildWidgetFromSourceBinding,
+  isNaturalLanguageDashIntent,
+  parseNaturalLanguageDash,
+  type NlParseResult,
+} from './NlDashParser';
+import {
+  collectAllSemanticSources,
+  loadSemanticCatalog,
+  upsertSemanticSourceFromInspect,
+  type SemanticSourceEntry,
+} from './SemanticCatalogStore';
 
-export type ChatbotMode = 'faq' | 'create-dash' | 'create-chart';
+export type ChatbotMode = 'faq' | 'nl' | 'create-dash' | 'create-chart';
 type NavTab = 'dash' | 'studio' | 'routes' | 'catalog';
 
 interface ChatAction {
@@ -269,10 +284,27 @@ interface GlobalAssistantChatbotProps {
   currentTab: NavTab;
   onCreateDashboard: (dash: DashboardRecord) => void;
   onAddWidgetToDashboard: (widget: DashboardWidget) => void;
+  onAddWidgetsToDashboard?: (widgets: DashboardWidget[]) => void;
   onOpenInStudio: (text: string, chartType: string) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenEmbed: () => void;
 }
+
+const NL_EXAMPLES = [
+  {
+    label: 'Top acessos (totl access)',
+    prompt: 'eu quero um total de usuarios que mais acessaram a app pela metrica totl access',
+  },
+  {
+    label: 'Membros com erro',
+    prompt: 'eu quero um total de membros com erro com as metricas de members e erros',
+  },
+  {
+    label: 'Os 2 juntos (Dash)',
+    prompt:
+      'eu quero um total de usuarios que mais acessaram a app pela metrica totl access ou tambem por, eu quero um total de membros com erro com as metricas de members e erros',
+  },
+];
 
 export function GlobalAssistantChatbot({
   open,
@@ -285,6 +317,7 @@ export function GlobalAssistantChatbot({
   currentTab,
   onCreateDashboard,
   onAddWidgetToDashboard,
+  onAddWidgetsToDashboard,
   onOpenInStudio,
   onNavigate,
   onOpenEmbed,
@@ -292,6 +325,29 @@ export function GlobalAssistantChatbot({
   const [mode, setMode] = useState<ChatbotMode>('faq');
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState('');
+
+  // Semantic catalog & NL builder state
+  const [catalogEntries, setCatalogEntries] = useState<SemanticSourceEntry[]>(() =>
+    loadSemanticCatalog(),
+  );
+  const [nlInput, setNlInput] = useState('');
+  const [showRegisterForm, setShowRegisterForm] = useState(false);
+  const [regDb, setRegDb] = useState('');
+  const [regCol, setRegCol] = useState('');
+  const [regDims, setRegDims] = useState('user');
+  const [regMetrics, setRegMetrics] = useState('total_access, members, errors');
+
+  const allSemanticSources = collectAllSemanticSources(catalogEntries, routes, dashboards);
+  const totalMetricCount = allSemanticSources.reduce(
+    (acc, s) => acc + s.fields.filter((f) => f.kind === 'metric').length,
+    0,
+  );
+
+  useEffect(() => {
+    if (open) {
+      setCatalogEntries(loadSemanticCatalog());
+    }
+  }, [open]);
 
   // Create-dashboard wizard state
   const [dashStep, setDashStep] = useState<'type' | 'custom' | 'name' | 'done'>('type');
@@ -345,7 +401,13 @@ export function GlobalAssistantChatbot({
 
   const startMode = (target: ChatbotMode) => {
     setMode(target);
-    if (target === 'create-dash') {
+    if (target === 'nl') {
+      setCatalogEntries(loadSemanticCatalog());
+      append({
+        role: 'bot',
+        text: 'Descreva o dashboard ou gráfico em português natural! Eu detecto métricas (mesmo com erro de digitação como "totl access"), ranking, filtros ("com erro"), polling e conecto automaticamente no seu MongoDB/API catalogado.',
+      });
+    } else if (target === 'create-dash') {
       setDashStep('type');
       setDashNameDraft('');
       append({
@@ -391,6 +453,119 @@ export function GlobalAssistantChatbot({
     return [{ label: entry.actionLabel, variant: 'primary', onClick: map[entry.actionType] }];
   };
 
+  const pushWidgets = (widgets: DashboardWidget[]) => {
+    if (onAddWidgetsToDashboard) {
+      onAddWidgetsToDashboard(widgets);
+    } else {
+      widgets.forEach((w) => onAddWidgetToDashboard(w));
+    }
+  };
+
+  const runNlParser = (rawPrompt: string) => {
+    const clean = rawPrompt.trim();
+    if (!clean) return;
+    const sources = collectAllSemanticSources(loadSemanticCatalog(), routes, dashboards);
+    const result: NlParseResult = parseNaturalLanguageDash(clean, sources);
+
+    const lines = result.clauses.map(
+      (c, i) =>
+        `${i + 1}. ${c.summary}\n   • Gráfico: ${c.chartType}${c.sortOrder ? ` • Ordenar: ${c.sortOrder}${c.topN ? ` (Top ${c.topN})` : ''}` : ''}${c.filter ? ` • Filtro: ${c.filter.field} ${c.filter.cmp} ${c.filter.value}` : ''}${c.refreshIntervalSec ? ` • Live ${c.refreshIntervalSec}s` : ''}`,
+    );
+
+    const actions: ChatAction[] = [
+      {
+        label:
+          result.widgets.length > 1
+            ? `Criar Dashboard (${result.widgets.length} cards)`
+            : 'Criar novo Dashboard',
+        variant: 'primary',
+        onClick: () => {
+          const created = buildNlDashboardRecord(result);
+          onCreateDashboard(created);
+          append({
+            role: 'bot',
+            text: `Dashboard "${created.name}" criado e aberto com ${created.widgets.length} card(s)!`,
+          });
+        },
+      },
+      {
+        label:
+          dashboards.length > 0
+            ? `+ Adicionar ao Dash (${result.widgets.length})`
+            : 'Adicionar ao primeiro Dash',
+        variant: 'secondary',
+        onClick: () => {
+          pushWidgets(result.widgets);
+          append({
+            role: 'bot',
+            text: `${result.widgets.length} card(s) adicionado(s) ao dashboard!`,
+          });
+        },
+      },
+    ];
+
+    if (result.clauses.length === 1 && result.clauses[0].alternateSources.length > 0) {
+      const c = result.clauses[0];
+      c.alternateSources.slice(0, 2).forEach((alt) => {
+        actions.push({
+          label: `Usar ${alt.label}`,
+          onClick: () => {
+            const rebound = buildWidgetFromSourceBinding(c, alt, 0);
+            pushWidgets([rebound]);
+            append({
+              role: 'bot',
+              text: `Card "${rebound.title}" conectado em "${alt.label}" e adicionado ao dashboard!`,
+            });
+          },
+        });
+      });
+    }
+
+    const previewNote = result.clauses.some((c) => c.mode === 'preview')
+      ? '\n\nDica: cards em modo prévia usam dados de exemplo com seus campos exatos. Clique em "Testar & Detectar" em uma fonte MongoDB/HTTP (ou registre abaixo) para ligar em dados reais!'
+      : '';
+
+    append({
+      role: 'bot',
+      text: `Entendi ${result.clauses.length} gráfico(s):\n\n${lines.join('\n\n')}${previewNote}`,
+      actions,
+    });
+  };
+
+  const handleRegisterSemanticSchema = () => {
+    const db = regDb.trim();
+    const col = regCol.trim();
+    if (!db || !col) return;
+    const stringFields = regDims
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const numericFields = regMetrics
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const next = upsertSemanticSourceFromInspect({
+      label: `MongoDB: ${db}.${col}`,
+      source: {
+        kind: 'mongodb',
+        uriEnv: 'MONGODB_URI',
+        database: db,
+        collection: col,
+        mode: 'aggregate',
+        labelField: stringFields[0] || '_id',
+        valueFields: numericFields.join(', ') || 'total',
+      },
+      stringFields: stringFields.length > 0 ? stringFields : ['user'],
+      numericFields: numericFields.length > 0 ? numericFields : ['total'],
+    });
+    setCatalogEntries(next);
+    setShowRegisterForm(false);
+    append({
+      role: 'bot',
+      text: `Fonte "${db}.${col}" registrada no catálogo (${numericFields.join(', ')})! Agora pode pedir os gráficos em português natural.`,
+    });
+  };
+
   const handleFaqSubmit = (raw: string) => {
     const clean = raw.trim();
     if (!clean) return;
@@ -398,6 +573,12 @@ export function GlobalAssistantChatbot({
     setInput('');
 
     const norm = normalize(clean);
+
+    // Direct natural-language dashboard/chart builder intent (100% deterministic)
+    if (isNaturalLanguageDashIntent(clean)) {
+      runNlParser(clean);
+      return;
+    }
 
     // Direct intent shortcuts
     if (
@@ -616,10 +797,17 @@ export function GlobalAssistantChatbot({
             </button>
             <button
               type="button"
+              className={`seg-btn ${mode === 'nl' ? 'seg-btn-active' : ''}`}
+              onClick={() => startMode('nl')}
+            >
+              <Wand2 size={12} /> Frase → Dash
+            </button>
+            <button
+              type="button"
               className={`seg-btn ${mode === 'create-dash' ? 'seg-btn-active' : ''}`}
               onClick={() => startMode('create-dash')}
             >
-              <LayoutDashboard size={12} /> Criar Dash
+              <LayoutDashboard size={12} /> Dash
             </button>
             <button
               type="button"
@@ -687,6 +875,104 @@ export function GlobalAssistantChatbot({
                   </button>
                 </div>
               </>
+            )}
+
+            {mode === 'nl' && (
+              <div className="chatbot-custom-picker">
+                <div className="chatbot-nl-bar">
+                  <span className="muted">
+                    <Database size={11} /> Catálogo: <strong>{allSemanticSources.length}</strong>{' '}
+                    fonte(s) • <strong>{totalMetricCount}</strong> métrica(s)
+                  </span>
+                  <button
+                    type="button"
+                    className="tpl-chip"
+                    onClick={() => setShowRegisterForm((v) => !v)}
+                  >
+                    {showRegisterForm ? 'Fechar' : '+ Registrar métricas'}
+                  </button>
+                </div>
+
+                {showRegisterForm && (
+                  <div className="chatbot-nl-register">
+                    <div className="chatbot-nl-grid">
+                      <input
+                        value={regDb}
+                        onChange={(e) => setRegDb(e.target.value)}
+                        placeholder="Database (ex: analytics)"
+                      />
+                      <input
+                        value={regCol}
+                        onChange={(e) => setRegCol(e.target.value)}
+                        placeholder="Collection (ex: app_usage)"
+                      />
+                    </div>
+                    <input
+                      value={regDims}
+                      onChange={(e) => setRegDims(e.target.value)}
+                      placeholder="Dimensões (ex: user, team)"
+                    />
+                    <input
+                      value={regMetrics}
+                      onChange={(e) => setRegMetrics(e.target.value)}
+                      placeholder="Métricas (ex: total_access, members, errors)"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!regDb.trim() || !regCol.trim()}
+                      onClick={handleRegisterSemanticSchema}
+                    >
+                      <Plus size={12} /> Salvar no catálogo
+                    </button>
+                  </div>
+                )}
+
+                <div className="chatbot-chips">
+                  {NL_EXAMPLES.map((ex) => (
+                    <button
+                      key={ex.label}
+                      type="button"
+                      className="cmd-chip"
+                      onClick={() => setNlInput(ex.prompt)}
+                    >
+                      {ex.label}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  className="chat-data-input"
+                  value={nlInput}
+                  onChange={(e) => setNlInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      const clean = nlInput.trim();
+                      if (!clean) return;
+                      append({ role: 'user', text: clean });
+                      setNlInput('');
+                      runNlParser(clean);
+                    }
+                  }}
+                  placeholder='Ex: "eu quero um total de usuarios que mais acessaram pela metrica totl access"'
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!nlInput.trim()}
+                  onClick={() => {
+                    const clean = nlInput.trim();
+                    if (!clean) return;
+                    append({ role: 'user', text: clean });
+                    setNlInput('');
+                    runNlParser(clean);
+                  }}
+                >
+                  <Wand2 size={13} /> Interpretar e montar
+                </button>
+              </div>
             )}
 
             {mode === 'create-dash' && dashStep === 'type' && (

@@ -211,10 +211,11 @@ export function StudioPage() {
     saveCustomRoutes(next);
   };
 
-  const insertWidgetIntoTargetDashboard = (
-    widget: DashboardWidget,
+  const insertWidgetsIntoTargetDashboard = (
+    added: DashboardWidget[],
     options?: { navigate?: boolean },
   ) => {
+    if (added.length === 0) return;
     const targetId =
       activeDashboardId ??
       (lastDashboardId && dashboards.some((d) => d.id === lastDashboardId)
@@ -223,14 +224,17 @@ export function StudioPage() {
 
     if (!targetId) {
       const created = createDashboardFromTemplate('blank', 'Meu Dashboard');
-      created.widgets = [widget];
+      created.widgets = [...added];
       persistDashboards([created]);
       if (options?.navigate) {
         openDashboard(created.id);
       } else {
         setLastDashboardId(created.id);
         saveActiveDashboardId(created.id);
-        setToast({ message: `Adicionado em "${created.name}"`, dashboardId: created.id });
+        setToast({
+          message: `Adicionado ${added.length} card(s) em "${created.name}"`,
+          dashboardId: created.id,
+        });
       }
       return;
     }
@@ -239,7 +243,7 @@ export function StudioPage() {
     const targetDash = dashboards.find((d) => d.id === targetId);
     const next = dashboards.map((d) =>
       d.id === targetId
-        ? { ...d, updatedAt: now, widgets: [widget, ...d.widgets] }
+        ? { ...d, updatedAt: now, widgets: [...added, ...d.widgets] }
         : d,
     );
     persistDashboards(next);
@@ -251,6 +255,13 @@ export function StudioPage() {
         dashboardId: targetId,
       });
     }
+  };
+
+  const insertWidgetIntoTargetDashboard = (
+    widget: DashboardWidget,
+    options?: { navigate?: boolean },
+  ) => {
+    insertWidgetsIntoTargetDashboard([widget], options);
   };
 
   useEffect(() => {
@@ -514,7 +525,7 @@ export function StudioPage() {
               onDuplicateDashboard={handleDuplicateDashboard}
               onRenameDashboard={handleRenameDashboard}
               onDeleteDashboard={handleDeleteDashboard}
-              onOpenChatbotCreateDash={() => handleOpenChatbot('create-dash')}
+              onOpenChatbotCreateDash={() => handleOpenChatbot('nl')}
             />
           ))}
 
@@ -884,6 +895,9 @@ export function StudioPage() {
         onCreateDashboard={handleCreateCustomDashboard}
         onAddWidgetToDashboard={(widget) =>
           insertWidgetIntoTargetDashboard(widget, { navigate: true })
+        }
+        onAddWidgetsToDashboard={(widgets) =>
+          insertWidgetsIntoTargetDashboard(widgets, { navigate: true })
         }
         onOpenInStudio={(generatedText, chartType) => {
           setText(generatedText);

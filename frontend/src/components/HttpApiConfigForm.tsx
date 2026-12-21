@@ -19,6 +19,7 @@ import {
   type InspectedJsonFields,
   type WidgetSource,
 } from './DataSourceHelpers';
+import { upsertSemanticSourceFromInspect } from './SemanticCatalogStore';
 
 interface PollIntervalPickerProps {
   value: number;
@@ -146,6 +147,26 @@ export function HttpApiConfigForm({
       }
 
       setInspected(info);
+
+      // Auto-indexa os campos da API no catálogo semântico para o builder NL
+      if (source.url.trim()) {
+        let hostLabel = source.url.trim();
+        try {
+          const u = new URL(source.url.trim());
+          hostLabel = `${u.host}${u.pathname === '/' ? '' : u.pathname}`;
+        } catch {
+          // keep raw
+        }
+        upsertSemanticSourceFromInspect({
+          label: `API: ${hostLabel}`,
+          source: {
+            ...source,
+            itemsPath: source.itemsPath?.trim() || info.arrayPath,
+          },
+          stringFields: info.stringFields,
+          numericFields: info.numericFields,
+        });
+      }
 
       const allDetected = [...info.stringFields, ...info.numericFields];
       const nextPatch: Partial<Extract<WidgetSource, { kind: 'http' }>> = {};

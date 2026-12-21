@@ -225,7 +225,7 @@ interface DashBuilderViewProps {
   onBackToList: () => void;
   onDuplicateDashboard: () => void;
   onGoToRoutes: () => void;
-  onOpenChatbot: (mode?: 'faq' | 'create-dash' | 'create-chart') => void;
+  onOpenChatbot: (mode?: 'faq' | 'nl' | 'create-dash' | 'create-chart') => void;
 }
 
 export function DashBuilderView({

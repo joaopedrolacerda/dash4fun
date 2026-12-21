@@ -18,6 +18,7 @@ Especificações orientadas a produto e critérios de aceitação testáveis do 
 | [PRD-0010](./PRD-0010-v1.7-direct-api-polling-and-auto-refresh.md) | Pull Direto de API HTTP & Auto-Refresh Polling | `v1.7` | Implemented | [ADR-0001](../adr/ADR-0001-deterministic-no-ai-engine.md), [ADR-0002](../adr/ADR-0002-rust-backend-react-vite-frontend.md), [ADR-0003](../adr/ADR-0003-five-canonical-data-shapes-and-plugins.md) |
 | [PRD-0011](./PRD-0011-v1.8-native-mongodb-connector.md) | Conector Nativo Somente Leitura para MongoDB | `v1.8` | Implemented | [ADR-0001](../adr/ADR-0001-deterministic-no-ai-engine.md), [ADR-0002](../adr/ADR-0002-rust-backend-react-vite-frontend.md), [ADR-0003](../adr/ADR-0003-five-canonical-data-shapes-and-plugins.md) |
 | [PRD-0012](./PRD-0012-v1.9-secret-resolver-and-secure-http-proxy.md) | `SecretResolver` Plugável & Proxy HTTP Seguro | `v1.9` | Implemented | [ADR-0001](../adr/ADR-0001-deterministic-no-ai-engine.md), [ADR-0002](../adr/ADR-0002-rust-backend-react-vite-frontend.md), [ADR-0005](../adr/ADR-0005-iframe-auth-hs256-jwt-locked-params-csp.md) |
+| [PRD-0013](./PRD-0013-v2.0-deterministic-nl-dashboard-builder.md) | Builder Determinístico de Dashboards em Linguagem Natural | `v2.0` | Implemented | [ADR-0001](../adr/ADR-0001-deterministic-no-ai-engine.md), [ADR-0002](../adr/ADR-0002-rust-backend-react-vite-frontend.md), [ADR-0003](../adr/ADR-0003-five-canonical-data-shapes-and-plugins.md) |
 
 ## Como criar um novo PRD
 1. Copie [0000-template.md](./0000-template.md) para `PRD-0004-slug-curto.md`.
